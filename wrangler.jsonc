@@ -14,7 +14,7 @@
     // privacy.html / terms.html → `/privacy` and `/terms` without a Worker hit.
     "html_handling": "auto-trailing-slash"
   },
-  // Backup DocuSign poll: refresh open envelopes every 15 minutes (worker.ts → scheduled).
+  // Every 15 minutes (worker.ts → scheduled): DocuSign backup poll + abandoned-intake sweep.
   "triggers": {
     "crons": ["*/15 * * * *"]
   },

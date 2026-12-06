@@ -3,6 +3,8 @@
 import { useActionState, useEffect, useMemo, useState } from "react";
 import { createEngagement, updateIntake, type ActionState } from "@/app/actions/engagements";
 import { TurnstileWidget } from "@/components/turnstile-widget";
+import { useIntakeDraftAutosave } from "@/components/use-intake-draft-autosave";
+import { INTAKE_DRAFT_FORM_FIELD } from "@/lib/intake-draft-shared";
 import { INTAKE_HONEYPOT_FIELD } from "@/lib/intake-spam";
 import { brand } from "@/lib/brand";
 import {
@@ -174,6 +176,15 @@ export function IntakeForm({
     field: string;
     step: IntakeWizardStep;
   } | null>(null);
+  const [lastField, setLastField] = useState<string | null>(null);
+  // Public intake only: autosave a draft once a valid email or phone exists.
+  const { hiddenInputRef: draftIdInputRef, syncDraftIdInput } = useIntakeDraftAutosave({
+    enabled: !engagementId,
+    values,
+    step,
+    lastField,
+    submitting: pending,
+  });
   const errors = { ...stepErrors, ...(state.fieldErrors ?? {}) };
   const errorKey = state.fieldErrors ? JSON.stringify(state.fieldErrors) : "";
   if (errorKey && errorKey !== appliedErrorKey) {
@@ -277,7 +288,14 @@ export function IntakeForm({
     <form
       action={formAction}
       noValidate
+      onFocus={(event) => {
+        const name = (event.target as Element).getAttribute("name");
+        if (name && name !== lastField) {
+          setLastField(name);
+        }
+      }}
       onSubmit={(event) => {
+        syncDraftIdInput();
         const intent = intakeFormSubmitIntent(step, values);
         if (intent.kind === "advance") {
           event.preventDefault();
@@ -314,6 +332,9 @@ export function IntakeForm({
             defaultValue=""
           />
         </div>
+        {!engagementId ? (
+          <input type="hidden" name={INTAKE_DRAFT_FORM_FIELD} ref={draftIdInputRef} defaultValue="" />
+        ) : null}
       {bannerMessage ? (
         <div
           id="intake-form-error"

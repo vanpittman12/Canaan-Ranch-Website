@@ -89,6 +89,7 @@ export default async function AdminQueuePage({
             active={showHidden}
             label="Hidden"
           />
+          <FilterLink href="/admin/drafts" active={false} label="Unfinished intakes" />
         </div>
 
         <div className="mt-8 overflow-hidden rounded-[16px] border border-line bg-white">
