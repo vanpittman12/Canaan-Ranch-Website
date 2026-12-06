@@ -141,16 +141,16 @@ function fromDb(row: DbRow): DraftRow {
   };
 }
 
-export function createD1DraftStore(db: DraftD1): DraftStore {
-  let ready: Promise<unknown> | null = null;
-  const ensure = () => {
-    if (!ready) {
-      ready = db.batch(INTAKE_DRAFTS_SCHEMA.map((sql) => db.prepare(sql))).catch((error) => {
-        ready = null;
-        throw error;
-      });
+/** Per-isolate flag so the lazy CREATE TABLE runs once, not per request. */
+const sharedSchemaState = { ready: false };
+
+export function createD1DraftStore(db: DraftD1, schema: { ready: boolean } = { ready: false }): DraftStore {
+  const ensure = async () => {
+    if (schema.ready) {
+      return;
     }
-    return ready;
+    await db.batch(INTAKE_DRAFTS_SCHEMA.map((sql) => db.prepare(sql)));
+    schema.ready = true;
   };
 
   return {
@@ -356,11 +356,9 @@ export function createMemoryDraftStore(): DraftStore {
 }
 
 let memoryStore: DraftStore | null = null;
-let d1Store: DraftStore | null = null;
 
 export function resetDraftStoreForTests() {
   memoryStore = null;
-  d1Store = null;
 }
 
 export async function getDraftStore(): Promise<DraftStore> {
@@ -368,16 +366,15 @@ export async function getDraftStore(): Promise<DraftStore> {
     memoryStore ??= createMemoryDraftStore();
     return memoryStore;
   }
-  if (!d1Store) {
-    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
-    const { env } = await getCloudflareContext({ async: true });
-    const db = (env as { ENGAGEMENTS?: DraftD1 }).ENGAGEMENTS;
-    if (!db) {
-      throw new Error("intake drafts require the ENGAGEMENTS D1 binding");
-    }
-    d1Store = createD1DraftStore(db);
+  // Read the binding per request (like lib/security-state.ts); only the
+  // schema-ready flag is shared across requests in the isolate.
+  const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+  const { env } = await getCloudflareContext({ async: true });
+  const db = (env as { ENGAGEMENTS?: DraftD1 }).ENGAGEMENTS;
+  if (!db) {
+    throw new Error("intake drafts require the ENGAGEMENTS D1 binding");
   }
-  return d1Store;
+  return createD1DraftStore(db, sharedSchemaState);
 }
 
 /**
