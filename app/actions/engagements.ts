@@ -27,6 +27,7 @@ import {
 import { hasPdfMagicBytes } from "@/lib/http";
 import { originalFileName } from "@/lib/storage/names";
 import { honeypotTripped } from "@/lib/intake-spam";
+import { completeDraftSafely, INTAKE_DRAFT_FORM_FIELD } from "@/lib/intake-drafts";
 import {
   clientKey,
   INTAKE_SUBMIT_RULE,
@@ -85,6 +86,8 @@ export async function createEngagement(
   const engagement = await persistAndNotifyNewEngagement(() =>
     createEngagementRecord(publicIntakeFields(parsed.data)),
   );
+  // Mark the visitor's autosaved draft completed. Never throws.
+  await completeDraftSafely(formData.get(INTAKE_DRAFT_FORM_FIELD), engagement.id);
   redirect(`/engagements/${engagement.id}`);
 }
 

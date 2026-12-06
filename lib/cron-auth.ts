@@ -7,9 +7,12 @@
  */
 export const CRON_AUTH_HEADER = "x-canaan-cron-auth";
 export const DOCUSIGN_POLL_PATH = "/api/docusign/poll";
+export const INTAKE_DRAFT_SWEEP_PATH = "/api/intake-drafts/sweep";
 const CRON_AUTH_LABEL = "canaan-preserve:docusign-poll:v1";
+/** Separate label so a token for one cron job cannot drive the other. */
+export const INTAKE_DRAFT_SWEEP_LABEL = "canaan-preserve:intake-draft-sweep:v1";
 
-export async function cronAuthToken(secret: string): Promise<string> {
+export async function cronAuthToken(secret: string, label: string = CRON_AUTH_LABEL): Promise<string> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -19,7 +22,7 @@ export async function cronAuthToken(secret: string): Promise<string> {
     ["sign"],
   );
   const signature = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, encoder.encode(CRON_AUTH_LABEL)),
+    await crypto.subtle.sign("HMAC", key, encoder.encode(label)),
   );
   let hex = "";
   for (const byte of signature) {
@@ -31,11 +34,12 @@ export async function cronAuthToken(secret: string): Promise<string> {
 export async function isValidCronAuth(
   provided: string | null | undefined,
   secret: string | null | undefined,
+  label: string = CRON_AUTH_LABEL,
 ): Promise<boolean> {
   if (!provided || !secret) {
     return false;
   }
-  const expected = await cronAuthToken(secret);
+  const expected = await cronAuthToken(secret, label);
   if (provided.length !== expected.length) {
     return false;
   }
