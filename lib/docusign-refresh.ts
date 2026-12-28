@@ -2,6 +2,10 @@ import "server-only";
 
 import { getLiveEnvelopeStatus, isDocuSignEnabled, type DocuSignHttp } from "./docusign";
 import { syncLiveEnvelope } from "./docusign-complete";
+import {
+  getMissingEnvelopeStore,
+  isEnvelopeDoesNotExistError,
+} from "./docusign-missing-envelopes";
 import { listEngagements } from "./store";
 import type { Engagement } from "./types";
 
@@ -64,8 +68,45 @@ export type PollSummary = {
   refreshed: number;
   changed: number;
   failed: number;
+  missing: number;
   skippedOverLimit: number;
 };
+
+async function missingEnvelopeIds(): Promise<Set<string>> {
+  try {
+    return await (await getMissingEnvelopeStore()).listIds();
+  } catch (error) {
+    console.warn(
+      "[docusign-poll] could not read missing-envelope markers; polling every open envelope",
+      error instanceof Error ? error.message : error,
+    );
+    return new Set();
+  }
+}
+
+/**
+ * Record a gone envelope so later polls skip it. Does not write the engagement.
+ * Returns true when this run stored the marker (first observation).
+ */
+async function markEnvelopeMissing(engagement: Engagement): Promise<boolean> {
+  const envelopeId = engagement.docusign.envelopeId;
+  if (!envelopeId) {
+    return false;
+  }
+  try {
+    return await (await getMissingEnvelopeStore()).markMissing({
+      envelopeId,
+      engagementId: engagement.id,
+      reference: engagement.reference,
+    });
+  } catch (error) {
+    console.warn(
+      `[docusign-poll] could not mark missing envelope for ${engagement.reference}; will retry`,
+      error instanceof Error ? error.message : error,
+    );
+    return false;
+  }
+}
 
 /** Refresh every open envelope, oldest-updated first, capped at `limit`. */
 export async function pollOpenEnvelopes(
@@ -73,8 +114,13 @@ export async function pollOpenEnvelopes(
   http?: DocuSignHttp,
 ): Promise<PollSummary> {
   const all = await listEngagements();
+  const missingIds = await missingEnvelopeIds();
   const open = all
-    .filter(hasOpenEnvelope)
+    .filter(
+      (engagement) =>
+        hasOpenEnvelope(engagement) &&
+        !missingIds.has(engagement.docusign.envelopeId ?? ""),
+    )
     .sort((a, b) => (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""));
   const batch = open.slice(0, limit);
   const summary: PollSummary = {
@@ -83,6 +129,7 @@ export async function pollOpenEnvelopes(
     refreshed: 0,
     changed: 0,
     failed: 0,
+    missing: 0,
     skippedOverLimit: Math.max(0, open.length - batch.length),
   };
   for (const engagement of batch) {
@@ -98,11 +145,20 @@ export async function pollOpenEnvelopes(
         }
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : error;
+      if (isEnvelopeDoesNotExistError(error)) {
+        const firstObservation = await markEnvelopeMissing(engagement);
+        if (firstObservation) {
+          summary.missing += 1;
+          console.warn(
+            `[docusign-poll] envelope missing for ${engagement.reference} — DocuSign Envelopes:get failed (404 ENVELOPE_DOES_NOT_EXIST); marked missing and skipping future polls`,
+          );
+          continue;
+        }
+        // Marker write failed: keep the existing retry/warn path.
+      }
       summary.failed += 1;
-      console.warn(
-        `[docusign-poll] refresh failed for ${engagement.reference}`,
-        error instanceof Error ? error.message : error,
-      );
+      console.warn(`[docusign-poll] refresh failed for ${engagement.reference}`, message);
     }
   }
   return summary;
