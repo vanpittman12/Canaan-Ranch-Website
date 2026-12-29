@@ -643,12 +643,6 @@ function invoiceRequestIdFor(delivery: DeliveryRecord) {
   return `v${delivery.rowVersion}${delivery.invoiceRequestId}`.slice(0, 50);
 }
 
-function invoiceLineTotal(invoice: { Line?: Array<{ Amount?: number; DetailType?: string }> }) {
-  return (invoice.Line ?? [])
-    .filter((line) => !line.DetailType || line.DetailType === "SalesItemLineDetail")
-    .reduce((sum, line) => sum + Number(line.Amount || 0), 0);
-}
-
 function invoiceLinesMatch(
   invoice: {
     Line?: Array<{
