@@ -24,6 +24,8 @@ export const FWC_MATCH_SCHEMA = [
     last_success_at TEXT,
     last_attempt_at TEXT
   )`,
+  `CREATE TABLE IF NOT EXISTS agent_fwc_numbers (
+    agent_id TEXT PRIMARY KEY,
+    fwc_agent_gta TEXT
+  )`,
 ];
-
-export const FWC_AGENT_GTA_COLUMN = "fwc_agent_gta TEXT";

@@ -6,7 +6,7 @@ import {
   saveFwcPermitNumber,
 } from "@/app/actions/fwc-admin";
 import { AdminPortalForm } from "@/components/admin-portal-form";
-import { formatMountain } from "@/lib/agent/dates";
+import { formatEastern } from "@/lib/agent/dates";
 import type { FwcPermitView } from "@/lib/fwc/types";
 
 function text(value: string | null | undefined) {
@@ -38,12 +38,12 @@ export function AdminFwcPermit({
       ) : null}
       {view.stale && view.lastSuccessAt ? (
         <p className="text-sm text-muted">
-          FWC information was last checked on {formatMountain(view.lastSuccessAt)} and may be out of date.
+          FWC information was last checked on {formatEastern(view.lastSuccessAt)} and may be out of date.
         </p>
       ) : null}
       {view.failedLookup && view.lastErrorAt ? (
         <p className="text-sm text-muted">
-          The last lookup did not succeed on {formatMountain(view.lastErrorAt)}. A failed lookup is not a
+          The last lookup did not succeed on {formatEastern(view.lastErrorAt)}. A failed lookup is not a
           mismatch. The last good information is still shown when it is on file.
         </p>
       ) : null}
@@ -86,7 +86,7 @@ export function AdminFwcPermit({
           </div>
           <div>
             <dt className="text-muted">Last checked</dt>
-            <dd>{view.lastSuccessAt ? formatMountain(view.lastSuccessAt) : "—"}</dd>
+            <dd>{view.lastSuccessAt ? formatEastern(view.lastSuccessAt) : "—"}</dd>
           </div>
         </dl>
       ) : null}
@@ -165,6 +165,9 @@ export function AdminFwcPermit({
             required
           />
         </label>
+        <p className="text-sm text-muted">
+          Existing deliveries and invoices keep the permit number they were saved with.
+        </p>
         <button className="btn-secondary" type="submit">
           Save permit number
         </button>

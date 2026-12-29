@@ -1,6 +1,7 @@
 import { getAgentStore, type AgentStore } from "../agent/store";
 import { notifyVanProblem } from "../agent/notify";
 import { fwcMatchEnabled } from "../feature-flags";
+import { getEngagement } from "../store";
 import { identifyingFingerprint, normalizePermitNumber } from "./normalize";
 import { emptyCheck, getFwcStore, type FwcStore } from "./store";
 import type { FwcCheckRecord, FwcListedPermit, FwcPostedResult } from "./types";
@@ -45,6 +46,17 @@ export async function ensureCheck(permitId: string, fwc?: FwcStore) {
   return created;
 }
 
+export const FWC_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+function futureCutoffIso(now = new Date()) {
+  return new Date(now.getTime() + FWC_CLOCK_SKEW_MS).toISOString();
+}
+
+async function engagementIsLookupEligible(engagementId: string) {
+  const engagement = await getEngagement(engagementId);
+  return Boolean(engagement && !engagement.archivedAt);
+}
+
 function needsLookup(permitNumber: string, check: FwcCheckRecord) {
   if (check.recheckRequested) {
     return true;
@@ -73,6 +85,9 @@ export async function listPermitsForLookup(options?: {
   const permits = (await agents.listAllPermits()).filter((row) => row.status === "active");
   const listed: FwcListedPermit[] = [];
   for (const permit of permits) {
+    if (!(await engagementIsLookupEligible(permit.engagementId))) {
+      continue;
+    }
     const check = await ensureCheck(permit.id, fwc);
     if (!options?.refresh && !needsLookup(permit.permitNumber, check)) {
       continue;
@@ -151,6 +166,9 @@ export async function refreshFwcAlertsForPermit(
     now: options?.now,
   });
   const fingerprint = mismatchFingerprint(view.warnings);
+  if (check.lastMismatchFingerprint && check.lastMismatchFingerprint !== fingerprint) {
+    await agents.clearAlert(`fwc-mismatch-${permitId}-${check.lastMismatchFingerprint}`);
+  }
   if (fingerprint && fingerprint !== check.lastMismatchFingerprint) {
     await alertMismatch(permitId, fingerprint, agents);
   }
@@ -161,23 +179,25 @@ export async function refreshFwcAlertsForPermit(
 
 export async function applyFwcResult(
   posted: FwcPostedResult,
-  options?: { agentStore?: AgentStore; fwcStore?: FwcStore },
+  options?: { agentStore?: AgentStore; fwcStore?: FwcStore; now?: Date },
 ) {
   if (!fwcMatchEnabled()) {
     throw new FwcError("FWC matching is switched off.");
   }
+  const now = options?.now ?? new Date();
   const { agents, fwc } = await stores(options?.agentStore, options?.fwcStore);
   const permit = await agents.getPermit(posted.permit_id);
   if (!permit || permit.status !== "active") {
     return { accepted: false, reason: "unknown_permit" as const };
   }
+  if (!(await engagementIsLookupEligible(permit.engagementId))) {
+    return { accepted: false, reason: "unknown_permit" as const };
+  }
   const check = await ensureCheck(permit.id, fwc);
-  if (posted.check_version !== check.checkVersion) {
+  if (posted.check_version > check.checkVersion) {
     return { accepted: false, reason: "permit_changed" as const };
   }
   if (
-    check.listedVersion != null &&
-    check.listedVersion === posted.check_version &&
     check.listedPermitNumber &&
     normalizePermitNumber(check.listedPermitNumber) !== normalizePermitNumber(permit.permitNumber)
   ) {
@@ -186,12 +206,21 @@ export async function applyFwcResult(
   if (normalizePermitNumber(posted.payload.query) !== normalizePermitNumber(permit.permitNumber)) {
     return { accepted: false, reason: "permit_changed" as const };
   }
-  if (check.lastResultAt && Date.parse(posted.checked_at) < Date.parse(check.lastResultAt)) {
+  if (Date.parse(posted.checked_at) > now.getTime() + FWC_CLOCK_SKEW_MS) {
+    return { accepted: false, reason: "future_checked_at" as const };
+  }
+  const storedIsFuture = Boolean(check.lastResultAt && check.lastResultAt > futureCutoffIso(now));
+  if (
+    check.lastResultAt &&
+    !storedIsFuture &&
+    Date.parse(posted.checked_at) < Date.parse(check.lastResultAt)
+  ) {
     return { accepted: false, reason: "older_result" as const };
   }
 
   const state = await fwc.getLookupState();
   await fwc.saveLookupState({ ...state, lastAttemptAt: posted.checked_at });
+  const clearsListedRequest = posted.check_version === check.checkVersion;
 
   if (isErrorResult(posted.payload.result)) {
     const next: FwcCheckRecord = {
@@ -202,7 +231,9 @@ export async function applyFwcResult(
       lastErrorDetail: "detail" in posted.payload ? posted.payload.detail : null,
       lastErrorAt: posted.checked_at,
     };
-    await fwc.saveCheck(next);
+    if (!(await fwc.saveCheckResult(next, futureCutoffIso(now)))) {
+      return { accepted: false, reason: "older_result" as const };
+    }
     if (posted.payload.result === "login_failed") {
       if (await agents.claimAlert("fwc-login-failed", posted.checked_at)) {
         await notifyVanProblem(
@@ -223,8 +254,8 @@ export async function applyFwcResult(
   const next: FwcCheckRecord = {
     ...check,
     lastSuccessPermitNumber: permit.permitNumber,
-    lastSuccessVersion: check.checkVersion,
-    recheckRequested: false,
+    lastSuccessVersion: posted.check_version,
+    recheckRequested: clearsListedRequest ? false : check.recheckRequested,
     lastResult: good.result,
     lastSuccessAt: posted.checked_at,
     lastResultAt: posted.checked_at,
@@ -242,7 +273,9 @@ export async function applyFwcResult(
     next.confirmedAt = null;
     next.confirmedFingerprint = null;
   }
-  await fwc.saveCheck(next);
+  if (!(await fwc.saveCheckResult(next, futureCutoffIso(now)))) {
+    return { accepted: false, reason: "older_result" as const };
+  }
   await fwc.saveLookupState({ lastSuccessAt: posted.checked_at, lastAttemptAt: posted.checked_at });
   await agents.clearAlert("fwc-login-failed");
   await agents.clearAlert("fwc-lookup-stale");
@@ -260,7 +293,11 @@ export async function requestFwcRecheck(permitId: string, options?: { agentStore
     throw new FwcError("Permit not found.");
   }
   const check = await ensureCheck(permitId, fwc);
-  await fwc.saveCheck({ ...check, recheckRequested: true });
+  await fwc.saveCheck({
+    ...check,
+    checkVersion: check.checkVersion + 1,
+    recheckRequested: true,
+  });
 }
 
 export async function confirmFwcPermit(permitId: string, options?: { agentStore?: AgentStore; fwcStore?: FwcStore }) {
@@ -401,6 +438,9 @@ export async function maybeAlertLookupHealth(options?: {
   const permits = (await agents.listAllPermits()).filter((row) => row.status === "active");
   let waiting = false;
   for (const permit of permits) {
+    if (!(await engagementIsLookupEligible(permit.engagementId))) {
+      continue;
+    }
     const check = await ensureCheck(permit.id, fwc);
     if (needsLookup(permit.permitNumber, check)) {
       waiting = true;

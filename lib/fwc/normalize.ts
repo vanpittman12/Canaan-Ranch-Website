@@ -4,12 +4,17 @@ export function normalizePermitNumber(value: string | null | undefined) {
 }
 
 /**
- * GTA numbers: ignore case and spaces, and treat the ending letter as part of
- * the same normalized value (uppercased with the rest of the string).
+ * GTA numbers: ignore case and spaces, and drop the ending letter.
+ * The letter changes on renewal, so GTA-13-00013G and GTA-13-00013H are the
+ * same agent. Display the number as given.
  */
 export function normalizeGta(value: string | null | undefined) {
   const compact = (value ?? "").trim().toUpperCase().replace(/\s+/g, "");
-  return compact || null;
+  if (!compact) {
+    return null;
+  }
+  const withoutLetter = compact.replace(/[A-Z]$/, "");
+  return withoutLetter || compact;
 }
 
 export function permitBaseAndLetter(value: string | null | undefined) {

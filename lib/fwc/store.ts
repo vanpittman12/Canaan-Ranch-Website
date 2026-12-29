@@ -5,7 +5,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveStorageAdapter } from "../storage/resolve";
-import { FWC_AGENT_GTA_COLUMN, FWC_MATCH_SCHEMA } from "./schema";
+import { FWC_MATCH_SCHEMA } from "./schema";
 import type { FwcCheckRecord, FwcErrorResult, FwcGoodResult, FwcLookupResult, FwcLookupState } from "./types";
 
 type D1Statement = {
@@ -22,9 +22,23 @@ type D1Binding = {
 export type FwcStore = {
   getCheck(permitId: string): Promise<FwcCheckRecord | null>;
   saveCheck(check: FwcCheckRecord): Promise<void>;
+  saveCheckResult(check: FwcCheckRecord, futureCutoffIso: string): Promise<boolean>;
   getLookupState(): Promise<FwcLookupState>;
   saveLookupState(state: FwcLookupState): Promise<void>;
 };
+
+function resultMayReplace(existing: FwcCheckRecord | null, incoming: FwcCheckRecord, futureCutoffIso: string) {
+  if (!existing?.lastResultAt) {
+    return true;
+  }
+  if (existing.lastResultAt > futureCutoffIso) {
+    return true;
+  }
+  if (!incoming.lastResultAt) {
+    return false;
+  }
+  return incoming.lastResultAt >= existing.lastResultAt;
+}
 
 type MemoryData = {
   checks: FwcCheckRecord[];
@@ -141,6 +155,14 @@ export function createMemoryFwcStore(): FwcStore {
       }
       await saveMemoryToDisk();
     },
+    async saveCheckResult(check, futureCutoffIso) {
+      const existing = memory.checks.find((row) => row.permitId === check.permitId) ?? null;
+      if (!resultMayReplace(existing, check, futureCutoffIso)) {
+        return false;
+      }
+      await this.saveCheck(check);
+      return true;
+    },
     async getLookupState() {
       return { ...memory.state };
     },
@@ -159,11 +181,6 @@ export function createD1FwcStore(db: D1Binding): FwcStore {
       return;
     }
     await db.batch(FWC_MATCH_SCHEMA.map((sql) => db.prepare(sql)));
-    try {
-      await db.prepare(`ALTER TABLE agents ADD COLUMN ${FWC_AGENT_GTA_COLUMN}`).run();
-    } catch {
-      // Column already exists on databases created from the current schema.
-    }
     d1SchemaReady.add(db);
   };
 
@@ -222,6 +239,61 @@ export function createD1FwcStore(db: D1Binding): FwcStore {
           check.lastMismatchFingerprint,
         )
         .run();
+    },
+    async saveCheckResult(check, futureCutoffIso) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `INSERT INTO fwc_permit_checks (
+            permit_id, check_version, listed_permit_number, listed_version,
+            last_success_permit_number, last_success_version, recheck_requested,
+            last_result, last_success_at, last_result_at, last_good_json,
+            last_error_result, last_error_detail, last_error_at,
+            confirmed_at, confirmed_fingerprint, last_mismatch_fingerprint
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(permit_id) DO UPDATE SET
+            check_version=excluded.check_version,
+            listed_permit_number=excluded.listed_permit_number,
+            listed_version=excluded.listed_version,
+            last_success_permit_number=excluded.last_success_permit_number,
+            last_success_version=excluded.last_success_version,
+            recheck_requested=excluded.recheck_requested,
+            last_result=excluded.last_result,
+            last_success_at=excluded.last_success_at,
+            last_result_at=excluded.last_result_at,
+            last_good_json=excluded.last_good_json,
+            last_error_result=excluded.last_error_result,
+            last_error_detail=excluded.last_error_detail,
+            last_error_at=excluded.last_error_at,
+            confirmed_at=excluded.confirmed_at,
+            confirmed_fingerprint=excluded.confirmed_fingerprint,
+            last_mismatch_fingerprint=excluded.last_mismatch_fingerprint
+          WHERE fwc_permit_checks.last_result_at IS NULL
+             OR fwc_permit_checks.last_result_at <= excluded.last_result_at
+             OR fwc_permit_checks.last_result_at > ?`,
+        )
+        .bind(
+          check.permitId,
+          check.checkVersion,
+          check.listedPermitNumber,
+          check.listedVersion,
+          check.lastSuccessPermitNumber,
+          check.lastSuccessVersion,
+          check.recheckRequested ? 1 : 0,
+          check.lastResult,
+          check.lastSuccessAt,
+          check.lastResultAt,
+          check.lastGood ? JSON.stringify(check.lastGood) : null,
+          check.lastErrorResult,
+          check.lastErrorDetail,
+          check.lastErrorAt,
+          check.confirmedAt,
+          check.confirmedFingerprint,
+          check.lastMismatchFingerprint,
+          futureCutoffIso,
+        )
+        .run();
+      return (result.meta?.changes ?? 0) > 0;
     },
     async getLookupState() {
       await ensure();

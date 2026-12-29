@@ -205,6 +205,14 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 <p className="font-medium">
                   {delivery.deliveryDate} · permit {delivery.permitNumber} · {delivery.status}
                 </p>
+                {permits.find((permit) => permit.id === delivery.permitId)?.permitNumber !==
+                delivery.permitNumber ? (
+                  <p className="text-muted">
+                    Submitted under permit {delivery.permitNumber}. The permit number on this engagement
+                    was changed later. This delivery and its invoice keep the number saved with the
+                    delivery.
+                  </p>
+                ) : null}
                 <p className="text-muted">
                   {delivery.adults} adult{delivery.adults === 1 ? "" : "s"} at ${delivery.adultRate.toLocaleString("en-US")} ·{" "}
                   {delivery.juveniles} juvenile{delivery.juveniles === 1 ? "" : "s"} at ${delivery.juvenileRate.toLocaleString("en-US")} ·

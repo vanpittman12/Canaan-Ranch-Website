@@ -47,7 +47,10 @@ import {
   submitDelivery,
   updateAgent,
 } from "./agent/service";
-import { resetFwcStoreForTests, getFwcStore } from "./fwc/store";
+import { createD1FwcStore, resetFwcStoreForTests, getFwcStore } from "./fwc/store";
+import { createD1AgentStore } from "./agent/store";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
   applyFwcResult,
   changePermitNumber,
@@ -173,6 +176,45 @@ async function seedExecuted() {
     executedAt: "2026-01-20T00:00:00.000Z",
   });
   return (await import("./store")).getEngagement(created.id);
+}
+
+function sqliteD1() {
+  const require = createRequire(import.meta.url);
+  const { DatabaseSync } = require("node:sqlite") as {
+    DatabaseSync: new (path: string) => {
+      prepare(sql: string): {
+        get(...args: unknown[]): Record<string, unknown> | undefined;
+        all(...args: unknown[]): Record<string, unknown>[];
+        run(...args: unknown[]): { changes: number | bigint };
+      };
+    };
+  };
+  const db = new DatabaseSync(":memory:");
+  type Stmt = {
+    bind(...values: unknown[]): Stmt;
+    first<T>(): Promise<T | null>;
+    all<T>(): Promise<{ results: T[] }>;
+    run(): Promise<{ meta?: { changes?: number } }>;
+  };
+  const make = (sql: string, args: unknown[] = []): Stmt => ({
+    bind: (...values: unknown[]) => make(sql, values),
+    first: async <T,>() => (db.prepare(sql).get(...args) ?? null) as T | null,
+    all: async <T,>() => ({ results: db.prepare(sql).all(...args) as T[] }),
+    run: async () => {
+      const result = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(result.changes) } };
+    },
+  });
+  return {
+    prepare: (sql: string) => make(sql),
+    batch: async (statements: Stmt[]) => {
+      const results = [];
+      for (const statement of statements) {
+        results.push(await statement.run());
+      }
+      return results;
+    },
+  };
 }
 
 function authHeaders(token = TOKEN) {
@@ -817,5 +859,449 @@ describe("FWC permit matching", () => {
     await requestFwcRecheck(permit.id);
     expect((await listPermitsForLookup()).permits.map((row) => row.id)).toEqual([permit.id]);
     expect((await listPermitsForLookup({ refresh: true })).permits).toHaveLength(1);
+  });
+
+  it("says a renewed permit version was replaced and points to the issued version", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123A",
+    });
+    const views = async () => (await loadAdminFwcViews(engagement!.id))[0];
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult({
+          query: "GTX-26-00123A",
+          permit_number: "GTX-26-00123A",
+          status: "Renewed/Amended",
+          status_id: 19,
+          amendment: {
+            base_permit_number: "GTX-26-00123",
+            amendment_letter: "A",
+            family: [
+              {
+                permit_or_application_number: "GTX-26-00123B",
+                application_number: "900123",
+                status: "Permit Issued",
+                status_id: 11,
+                permit_type: "Gopher Tortoise Relocation Permit - Conservation",
+                county: "POLK",
+                amendment_letter: "B",
+              },
+            ],
+            family_complete: true,
+          },
+        }),
+      }),
+    );
+    const replaced = await views();
+    expect(replaced.warnings.map((row) => row.code)).toEqual(["replaced"]);
+    expect(replaced.warnings[0].message).toMatch(/replaced/);
+    expect(replaced.warnings[0].message).toContain("GTX-26-00123B");
+    expect(replaced.warnings[0].message).not.toMatch(/not issued/);
+
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-22T15:00:00.000Z",
+        ...foundResult({
+          query: "GTX-26-00123A",
+          permit_number: "GTX-26-00123A",
+          status: "Renewed/Amended",
+          status_id: 19,
+          amendment: {
+            base_permit_number: "GTX-26-00123",
+            amendment_letter: "A",
+            family: [],
+            family_complete: true,
+          },
+        }),
+      }),
+    );
+    const missingIssued = await views();
+    expect(missingIssued.warnings[0].message).toMatch(/No current issued version was found/);
+    expect(missingIssued.warnings[0].message).toMatch(/Check with FWC/);
+
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-23T15:00:00.000Z",
+        ...foundResult({
+          query: "GTX-26-00123A",
+          permit_number: "GTX-26-00123A",
+          status: "Pending",
+          status_id: 3,
+        }),
+      }),
+    );
+    const pending = await views();
+    expect(pending.warnings.map((row) => row.code)).toContain("not_issued");
+    expect(pending.warnings.find((row) => row.code === "not_issued")?.message).toContain("Pending");
+  });
+
+  it("compares GTA numbers without the ending letter and displays them as given", async () => {
+    const engagement = await seedExecuted();
+    const agent = await addAgent({
+      name: "Pat Example",
+      email: "pat-gta@agent.example",
+      fwcAgentGta: "GTA-13-00013G",
+    });
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+      agentId: agent.id,
+    });
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult({ agent_gta: "GTA-13-00013H" }),
+      }),
+    );
+    const view = (await loadAdminFwcViews(engagement!.id))[0];
+    expect(view.warnings.some((row) => row.code === "agent_differs")).toBe(false);
+    expect(view.lastGood?.agent_gta).toBe("GTA-13-00013H");
+    expect((await (await getAgentStore()).getAgent(agent.id))?.fwcAgentGta).toBe("GTA-13-00013G");
+
+    await addAgent({
+      name: "Riley Example",
+      email: "riley-gta@agent.example",
+      fwcAgentGta: "GTA-13-00013J",
+    });
+    const two = (await loadAdminFwcViews(engagement!.id))[0];
+    expect(two.suggestedAgent).toBeNull();
+    expect(two.suggestionNote).toMatch(/More than one/);
+  });
+
+  it("keeps a Check again request made while a lookup is in flight", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+    });
+    const listed = await listPermitsForLookup();
+    expect(listed.permits[0].check_version).toBe(1);
+    await requestFwcRecheck(permit.id);
+    const inFlight = await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult(),
+      }),
+    );
+    expect(inFlight.accepted).toBe(true);
+    const afterInFlight = await (await getFwcStore()).getCheck(permit.id);
+    expect(afterInFlight?.recheckRequested).toBe(true);
+    expect(afterInFlight?.lastGood?.applicant_name).toBe("Sample Applicant LLC");
+    expect((await listPermitsForLookup()).permits.map((row) => row.check_version)).toEqual([2]);
+
+    const current = await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 2,
+        checked_at: "2026-03-22T15:00:00.000Z",
+        ...foundResult(),
+      }),
+    );
+    expect(current.accepted).toBe(true);
+    expect((await (await getFwcStore()).getCheck(permit.id))?.recheckRequested).toBe(false);
+  });
+
+  it("refuses a future checked_at and does not let a stored future time stick the permit", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+    });
+    await listPermitsForLookup();
+    const now = new Date("2026-03-21T15:00:00.000Z");
+    const future = await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T16:00:00.000Z",
+        ...foundResult(),
+      }),
+      { now },
+    );
+    expect(future).toEqual({ accepted: false, reason: "future_checked_at" });
+    expect((await (await getFwcStore()).getCheck(permit.id))?.lastGood).toBeNull();
+
+    const store = await getFwcStore();
+    const check = await store.getCheck(permit.id);
+    await store.saveCheck({
+      ...check!,
+      lastResultAt: "2026-03-22T15:00:00.000Z",
+      lastSuccessAt: "2026-03-22T15:00:00.000Z",
+      lastGood: foundResult({ county: "LEE" }),
+    });
+    const recovered = await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult({ county: "POLK" }),
+      }),
+      { now },
+    );
+    expect(recovered.accepted).toBe(true);
+    expect((await store.getCheck(permit.id))?.lastGood?.county).toBe("POLK");
+  });
+
+  it("alerts again when a mismatch clears and later comes back", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+    });
+    const store = await getAgentStore();
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...notFoundResult(),
+      }),
+    );
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "later")).toBe(false);
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-22T15:00:00.000Z",
+        ...foundResult(),
+      }),
+    );
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "cleared")).toBe(true);
+    await store.clearAlert(`fwc-mismatch-${permit.id}-not_found`);
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-23T15:00:00.000Z",
+        ...notFoundResult(),
+      }),
+    );
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "again")).toBe(false);
+  });
+
+  it("hides the assign suggestion when that agent is already assigned", async () => {
+    const engagement = await seedExecuted();
+    const agent = await addAgent({
+      name: "Pat Example",
+      email: "pat-assigned@agent.example",
+      fwcAgentGta: "GTA-20-00001A",
+    });
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+      agentId: agent.id,
+    });
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult(),
+      }),
+    );
+    const view = (await loadAdminFwcViews(engagement!.id))[0];
+    expect(view.suggestedAgent).toBeNull();
+    expect(permit.agentId).toBe(agent.id);
+  });
+
+  it("keeps the submitted permit number on deliveries and pending invoices after a number change", async () => {
+    const engagement = await seedExecuted();
+    const agent = await addAgent({
+      name: "Pat Example",
+      email: "pat-delivery@agent.example",
+      fwcAgentGta: "GTA-20-00001A",
+    });
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+      agentId: agent.id,
+    });
+    const store = await getAgentStore();
+    await store.saveQboConnection({
+      environment: "mock",
+      realmId: "mock-realm",
+      refreshTokenEnc: await encryptSecret("mock-refresh-token"),
+      accessTokenEnc: await encryptSecret("mock-access-token"),
+      accessExpiresAt: Date.now() + 3600_000,
+      refreshExpiresAt: Date.now() + 8640000_000,
+      tokenVersion: 1,
+      incomeItemId: "1",
+      incomeItemName: "Gopher tortoise acceptance",
+      connectedAt: new Date().toISOString(),
+      status: "connected",
+      lastError: null,
+    });
+    await store.saveCustomer({
+      engagementId: engagement!.id,
+      realmId: "mock-realm",
+      customerId: "cust-1",
+      displayName: intake.buyerLegalName,
+    });
+    const delivery = await submitDelivery({
+      email: agent.email,
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      http: { fetch: qboMockFetch() },
+    });
+    await changePermitNumber(permit.id, "GTX-26-00123C");
+    const saved = await store.getDelivery(delivery.id);
+    expect(saved?.permitNumber).toBe("GTX-26-00123B");
+    const invoice = getQboMockState().invoices[0];
+    expect(JSON.stringify(invoice)).toContain("GTX-26-00123B");
+    expect(JSON.stringify(invoice)).not.toContain("GTX-26-00123C");
+    const html = renderToStaticMarkup(await AdminPermitPanel({ engagement: engagement! }));
+    expect(html).toContain("Submitted under permit GTX-26-00123B");
+    expect(html).toContain("Existing deliveries and invoices keep the permit number they were saved with.");
+  });
+
+  it("does not list permits on hidden engagements and lists them again after restore", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+    });
+    await saveEngagement({ ...engagement!, archivedAt: new Date().toISOString() });
+    expect((await listPermitsForLookup({ refresh: true })).permits).toHaveLength(0);
+    await saveEngagement({ ...engagement!, archivedAt: null });
+    expect((await listPermitsForLookup({ refresh: true })).permits.map((row) => row.id)).toEqual([permit.id]);
+  });
+
+  it("lets a newer result win when two saves race", async () => {
+    const db = sqliteD1();
+    const agents = createD1AgentStore(db);
+    const fwc = createD1FwcStore(db);
+    process.env.QBO_SETUP_ENABLED = "true";
+    process.env.FWC_MATCH_ENABLED = "true";
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+      store: agents,
+    });
+    await listPermitsForLookup({ agentStore: agents, fwcStore: fwc });
+    const newer = parseFwcPostedResult({
+      permit_id: permit.id,
+      check_version: 1,
+      checked_at: "2026-03-22T15:00:00.000Z",
+      ...foundResult({ county: "POLK" }),
+    });
+    const older = parseFwcPostedResult({
+      permit_id: permit.id,
+      check_version: 1,
+      checked_at: "2026-03-21T15:00:00.000Z",
+      ...foundResult({ county: "LEE" }),
+    });
+    await applyFwcResult(newer, { agentStore: agents, fwcStore: fwc });
+    const lateOlder = await applyFwcResult(older, { agentStore: agents, fwcStore: fwc });
+    expect(lateOlder.accepted).toBe(false);
+    expect((await fwc.getCheck(permit.id))?.lastGood?.county).toBe("POLK");
+
+    const check = await fwc.getCheck(permit.id);
+    const olderWrite = await fwc.saveCheckResult(
+      { ...check!, lastResultAt: "2026-03-20T15:00:00.000Z", lastGood: foundResult({ county: "LEE" }) },
+      "2026-03-23T15:00:00.000Z",
+    );
+    expect(olderWrite).toBe(false);
+    expect((await fwc.getCheck(permit.id))?.lastGood?.county).toBe("POLK");
+  });
+
+  it("applies migration 0006 before or after the runtime schema", async () => {
+    const migration = readFileSync("migrations/0006_fwc_match.sql", "utf8");
+    const statements = migration
+      .split(";")
+      .map((part) => part.replace(/--.*$/gm, "").trim())
+      .filter(Boolean);
+
+    async function applyMigration(db: ReturnType<typeof sqliteD1>) {
+      for (const sql of statements) {
+        await db.prepare(sql).run();
+      }
+    }
+
+    const runtimeFirst = sqliteD1();
+    const runtimeAgents = createD1AgentStore(runtimeFirst);
+    await runtimeAgents.saveAgent({
+      id: "agent-runtime",
+      name: "Pat Example",
+      email: "runtime@agent.example",
+      status: "active",
+      invitedAt: null,
+      deactivatedAt: null,
+      createdAt: new Date().toISOString(),
+      fwcAgentGta: "GTA-20-00001A",
+    });
+    await applyMigration(runtimeFirst);
+    expect((await runtimeAgents.getAgent("agent-runtime"))?.fwcAgentGta).toBe("GTA-20-00001A");
+
+    const migrationFirst = sqliteD1();
+    await migrationFirst
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS agents (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL,
+          email_normalized TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL,
+          invited_at TEXT,
+          deactivated_at TEXT,
+          created_at TEXT NOT NULL
+        )`,
+      )
+      .run();
+    await applyMigration(migrationFirst);
+    const migratedAgents = createD1AgentStore(migrationFirst);
+    await migratedAgents.saveAgent({
+      id: "agent-migration",
+      name: "Pat Example",
+      email: "migration@agent.example",
+      status: "active",
+      invitedAt: null,
+      deactivatedAt: null,
+      createdAt: new Date().toISOString(),
+      fwcAgentGta: "GTA-20-00001A",
+    });
+    expect((await migratedAgents.getAgent("agent-migration"))?.fwcAgentGta).toBe("GTA-20-00001A");
+  });
+
+  it("shows Last checked in Eastern time with its label", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-26-00123B",
+    });
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult(),
+      }),
+    );
+    const html = renderToStaticMarkup(await AdminPermitPanel({ engagement: engagement! }));
+    expect(html).toContain("Last checked");
+    expect(html).toContain("ET");
+    expect(html).not.toContain(" MT");
   });
 });

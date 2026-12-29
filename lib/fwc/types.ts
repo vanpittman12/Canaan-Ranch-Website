@@ -118,6 +118,7 @@ export type FwcWarningCode =
   | "not_found"
   | "no_exact_match"
   | "not_issued"
+  | "replaced"
   | "agent_differs"
   | "over_authorized";
 

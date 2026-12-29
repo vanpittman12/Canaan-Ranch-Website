@@ -116,10 +116,20 @@ export function buildPermitView(input: {
       message: "FWC did not find an exact match for this permit number.",
     });
   }
-  if (lastGood?.result === "found" && lastGood.status_id !== FWC_ISSUED_STATUS_ID) {
+  if (lastGood?.result === "found" && lastGood.status_id === FWC_RENEWED_STATUS_ID) {
+    const issued = (lastGood.amendment?.family ?? []).find((member) => member.status_id === FWC_ISSUED_STATUS_ID);
+    const issuedNumber = issued?.permit_or_application_number;
+    warnings.push({
+      code: "replaced",
+      message: issuedNumber
+        ? `This permit version was replaced. The issued version is ${issuedNumber}.`
+        : "This permit version was replaced. No current issued version was found. Check with FWC.",
+    });
+  } else if (lastGood?.result === "found" && lastGood.status_id !== FWC_ISSUED_STATUS_ID) {
+    const statusName = lastGood.status?.trim() || "unknown";
     warnings.push({
       code: "not_issued",
-      message: "FWC found this permit, but it is not issued.",
+      message: `FWC found this permit, but it is not issued. FWC status: ${statusName}.`,
     });
   }
 
@@ -155,7 +165,7 @@ export function buildPermitView(input: {
   let suggestedAgent: FwcPermitView["suggestedAgent"] = null;
   let suggestionNote: string | null = null;
   if (lastGood?.result === "found" && normalizeGta(lastGood.agent_gta)) {
-    if (matches.length === 1) {
+    if (matches.length === 1 && matches[0].id !== input.permit.agentId) {
       suggestedAgent = { id: matches[0].id, name: matches[0].name };
     } else if (matches.length > 1) {
       suggestionNote = "More than one Canaan agent has this FWC agent number. No suggestion is shown.";

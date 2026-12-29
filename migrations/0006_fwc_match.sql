@@ -1,7 +1,7 @@
 -- FWC permit matching. Additive only. Does not edit 0005.
--- Also created lazily at runtime by lib/fwc/schema.ts and lib/agent/schema.ts.
-
-ALTER TABLE agents ADD COLUMN fwc_agent_gta TEXT;
+-- Also created lazily at runtime by lib/fwc/schema.ts.
+-- Agent FWC numbers live in their own table so this migration and the
+-- runtime CREATE TABLE IF NOT EXISTS can run in either order.
 
 CREATE TABLE IF NOT EXISTS fwc_permit_checks (
   permit_id TEXT PRIMARY KEY,
@@ -27,4 +27,9 @@ CREATE TABLE IF NOT EXISTS fwc_lookup_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_success_at TEXT,
   last_attempt_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agent_fwc_numbers (
+  agent_id TEXT PRIMARY KEY,
+  fwc_agent_gta TEXT
 );

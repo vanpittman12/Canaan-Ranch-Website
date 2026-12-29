@@ -726,6 +726,18 @@ function agentFromDb(row: Record<string, unknown>): AgentRecord {
   };
 }
 
+async function gtaForAgent(db: D1Binding, agentId: string) {
+  const row = await db.prepare(`SELECT fwc_agent_gta FROM agent_fwc_numbers WHERE agent_id = ?`).bind(agentId).first();
+  return row?.fwc_agent_gta ? String(row.fwc_agent_gta) : null;
+}
+
+async function withGta(db: D1Binding, agent: AgentRecord | null) {
+  if (!agent) {
+    return null;
+  }
+  return { ...agent, fwcAgentGta: await gtaForAgent(db, agent.id) };
+}
+
 function permitFromDb(row: Record<string, unknown>): PermitRecord {
   return {
     id: String(row.id),
@@ -817,11 +829,14 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         // Column already exists on databases created from the current schema.
       }
     }
-    try {
-      await db.prepare(`ALTER TABLE agents ADD COLUMN fwc_agent_gta TEXT`).run();
-    } catch {
-      // Column already exists on databases created from the current schema.
-    }
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS agent_fwc_numbers (
+          agent_id TEXT PRIMARY KEY,
+          fwc_agent_gta TEXT
+        )`,
+      )
+      .run();
     d1SchemaReady.add(db);
   };
 
@@ -829,26 +844,30 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
     async listAgents() {
       await ensure();
       const { results } = await db.prepare(`SELECT * FROM agents ORDER BY name`).all();
-      return results.map(agentFromDb);
+      const agents = [];
+      for (const row of results) {
+        agents.push((await withGta(db, agentFromDb(row)))!);
+      }
+      return agents;
     },
     async getAgent(id) {
       await ensure();
       const row = await db.prepare(`SELECT * FROM agents WHERE id = ?`).bind(id).first();
-      return row ? agentFromDb(row) : null;
+      return withGta(db, row ? agentFromDb(row) : null);
     },
     async getAgentByEmail(email) {
       await ensure();
       const row = await db.prepare(`SELECT * FROM agents WHERE email_normalized = ?`).bind(email).first();
-      return row ? agentFromDb(row) : null;
+      return withGta(db, row ? agentFromDb(row) : null);
     },
     async saveAgent(agent) {
       await ensure();
       try {
         await db
           .prepare(
-            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at, fwc_agent_gta)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at, fwc_agent_gta=excluded.fwc_agent_gta`,
+            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at`,
           )
           .bind(
             agent.id,
@@ -859,8 +878,14 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             agent.invitedAt,
             agent.deactivatedAt,
             agent.createdAt,
-            agent.fwcAgentGta,
           )
+          .run();
+        await db
+          .prepare(
+            `INSERT INTO agent_fwc_numbers (agent_id, fwc_agent_gta) VALUES (?, ?)
+             ON CONFLICT(agent_id) DO UPDATE SET fwc_agent_gta=excluded.fwc_agent_gta`,
+          )
+          .bind(agent.id, agent.fwcAgentGta)
           .run();
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

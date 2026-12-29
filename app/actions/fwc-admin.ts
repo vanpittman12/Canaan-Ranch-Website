@@ -68,7 +68,10 @@ export async function saveFwcPermitNumber(
     return { error: error instanceof Error ? error.message : "Unable to save the permit number." };
   }
   revalidatePath(`/admin/engagements/${engagementId}`);
-  return { message: "Permit number saved. It will be checked again." };
+  return {
+    message:
+      "Permit number saved. Existing deliveries and invoices keep the old permit number. It will be checked again.",
+  };
 }
 
 export async function chooseFwcAmendment(
@@ -86,7 +89,10 @@ export async function chooseFwcAmendment(
     return { error: error instanceof Error ? error.message : "Unable to save that permit version." };
   }
   revalidatePath(`/admin/engagements/${engagementId}`);
-  return { message: "Permit version saved. It will be checked again." };
+  return {
+    message:
+      "Permit version saved. Existing deliveries and invoices keep the old permit number. It will be checked again.",
+  };
 }
 
 export async function assignSuggestedFwcAgent(
