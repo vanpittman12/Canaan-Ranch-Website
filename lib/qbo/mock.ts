@@ -285,6 +285,11 @@ function handleQuery(query: string, state: QboMockState) {
   if (/FROM Invoice/i.test(q)) {
     const doc = q.match(/DocNumber = '([^']*)'/i)?.[1];
     const createdAfter = q.match(/MetaData\.CreateTime >= '([^']*)'/i)?.[1];
+    if (createdAfter && Number.isNaN(Date.parse(createdAfter))) {
+      return json(400, {
+        Fault: { Error: [{ Message: "Invalid date", Detail: "Invalid date in MetaData.CreateTime", code: "4000" }] },
+      });
+    }
     let rows = doc
       ? state.invoices.filter((row) => row.DocNumber === doc)
       : createdAfter

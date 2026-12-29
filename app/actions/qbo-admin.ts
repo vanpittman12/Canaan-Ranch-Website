@@ -19,6 +19,7 @@ import {
   invitePermit,
   retryDueInvoices,
   retryInvoiceNow,
+  confirmNoInvoiceAndCreate,
   revokePermit,
   saveDeliveryOverrides,
   saveQboIncomeItem,
@@ -251,6 +252,29 @@ export async function retryAdminInvoice(
     return { message: result.message };
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to retry the invoice." };
+  }
+}
+
+export async function confirmAdminNoInvoice(
+  deliveryId: string,
+  engagementId: string,
+  _prev: AdminPortalState,
+  _formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  if (!agentPortalEnabled()) {
+    notFound();
+  }
+  try {
+    const delivery = await confirmNoInvoiceAndCreate(deliveryId);
+    revalidatePath(`/admin/engagements/${engagementId}`);
+    return {
+      message: delivery.invoiceId
+        ? "The QuickBooks invoice is ready to check and send."
+        : "The invoice create was started.",
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to create the invoice." };
   }
 }
 

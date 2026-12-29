@@ -484,6 +484,8 @@ export async function submitDelivery(input: {
     invoicePendingRealmId: null,
     invoiceCreateSentAt: null,
     invoiceCreateUnknown: false,
+    invoiceSuspectId: null,
+    invoiceSuspectDocNumber: null,
     invoiceRequestId: crypto.randomUUID().replace(/-/g, "").slice(0, 50),
     invoiceStatus: "pending",
     invoiceId: null,
@@ -832,6 +834,32 @@ async function markEditedInvoice(
   return saved;
 }
 
+async function markSuspiciousInvoice(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  engagement: Engagement,
+  invoice: { Id: string; DocNumber?: string },
+  reason: string,
+) {
+  const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+    ...clearedPending(),
+    invoiceDesired: "manual",
+    invoiceStatus: "manual",
+    invoiceId: null,
+    invoiceSuspectId: invoice.Id,
+    invoiceSuspectDocNumber: invoice.DocNumber ?? invoice.Id,
+    invoiceError: reason,
+  });
+  if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} has no proven QuickBooks invoice. Check invoice ${invoice.DocNumber ?? invoice.Id}. ${reason} ${correctionDetails(delivery)}. QuickBooks was left unchanged.`,
+    );
+  }
+  return saved;
+}
+
 async function markUnverifiedInvoice(
   db: AgentStore,
   delivery: DeliveryRecord,
@@ -905,10 +933,26 @@ async function recoverPendingCreate(
     };
   }
   const searched = await searchCreateInvoices(db, delivery, connection, accessToken, http);
+  if (searched.matches.length > 1) {
+    return {
+      kind: "stopped",
+      delivery: await markSuspiciousInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        searched.matches[0],
+        `More than one QuickBooks invoice matches this delivery: ${searched.matches.map((row) => row.DocNumber ?? row.Id).join(", ")}.`,
+      ),
+    };
+  }
   if (searched.matched) {
     if (invoiceMatchesCreate(searched.matched, delivery, customerId)) {
       return { kind: "ok", invoice: searched.matched, establishedToken: searched.matched.SyncToken };
     }
+    const emailedOnly =
+      searched.matched.EmailStatus === "EmailSent" &&
+      invoiceMatchesCreate({ ...searched.matched, SyncToken: "0" }, delivery, customerId);
     return {
       kind: "stopped",
       delivery: await markUnverifiedInvoice(
@@ -917,7 +961,9 @@ async function recoverPendingCreate(
         lockOwner,
         engagement,
         searched.matched,
-        "This invoice was edited in QuickBooks or no longer matches the delivery. Update it there.",
+        emailedOnly
+          ? "This invoice was already emailed. Update it in QuickBooks."
+          : "This invoice was edited in QuickBooks or no longer matches the delivery. Update it there.",
       ),
     };
   }
@@ -938,13 +984,13 @@ async function recoverPendingCreate(
   if (possible) {
     return {
       kind: "stopped",
-      delivery: await markUnverifiedInvoice(
+      delivery: await markSuspiciousInvoice(
         db,
         delivery,
         lockOwner,
         engagement,
         possible,
-        `A QuickBooks invoice created since this delivery was sent may be the missing invoice. Check invoice ${possible.DocNumber ?? possible.Id}.`,
+        `A QuickBooks invoice created since this delivery was sent may be unrelated. Check invoice ${possible.DocNumber ?? possible.Id}.`,
       ),
     };
   }
@@ -1138,7 +1184,12 @@ async function searchCreateInvoices(
   http: QboHttp,
 ) {
   const docNumber = invoiceDocNumber(delivery);
-  const byNumber = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+  const byNumber = await queryInvoices(
+    connection,
+    accessToken,
+    `DocNumber = '${escapeQboQueryValue(docNumber)}'`,
+    http,
+  );
   const sentAt = delivery.invoiceCreateSentAt ?? Date.now();
   const since = new Date(sentAt - CREATE_TIME_SKEW_MS).toISOString();
   const recent = await queryInvoices(
@@ -1155,9 +1206,13 @@ async function searchCreateInvoices(
     const note = invoice.PrivateNote ?? "";
     return !note.includes(" delivery ") || note.includes(delivery.id);
   });
-  const byNote = unlinked.find((invoice) => (invoice.PrivateNote ?? "").includes(delivery.id)) ?? null;
+  const byNote = unlinked.filter((invoice) => (invoice.PrivateNote ?? "").includes(delivery.id));
+  const matches = [...byNumber, ...byNote].filter(
+    (invoice, index, rows) => rows.findIndex((row) => row.Id === invoice.Id) === index,
+  );
   return {
-    matched: (byNumber as FoundInvoice | null) ?? byNote,
+    matched: matches.length === 1 ? matches[0] : null,
+    matches,
     recent: unlinked,
   };
 }
@@ -1177,7 +1232,7 @@ async function findExistingDeliveryInvoice(
   }
   if (store) {
     const searched = await searchCreateInvoices(store, delivery, connection, accessToken, http);
-    return searched.matched;
+    return searched.matches.length === 1 ? searched.matched : null;
   }
   return findInvoiceByDocNumber(connection, accessToken, invoiceDocNumber(delivery), http);
 }
@@ -1347,6 +1402,8 @@ export async function createInvoiceForDelivery(
       invoiceStatus: "created",
       invoiceId: invoice.Id,
       invoiceDocNumber: invoice.DocNumber ?? docNumber,
+      invoiceSuspectId: null,
+      invoiceSuspectDocNumber: null,
       invoiceSyncToken: establishedToken,
       invoiceEmailStatus: invoice.EmailStatus ?? "NotSet",
       invoiceBalance: invoice.Balance ?? delivery.totalAmount,
@@ -1477,6 +1534,20 @@ async function settleVoidInvoice(
     if (!invoice) {
       if (delivery.invoiceCreateUnknown && !createSettled(delivery)) {
         throw new Error("Waiting for QuickBooks to finish the earlier invoice create.");
+      }
+      if (delivery.invoiceSuspectId || delivery.invoiceSuspectDocNumber) {
+        const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+          invoiceDesired: "manual",
+          invoiceStatus: "manual",
+          invoiceError: `Void did not reach QuickBooks. Check invoice ${delivery.invoiceSuspectDocNumber ?? delivery.invoiceSuspectId}.`,
+        });
+        if (engagement && (await db.claimAlert(`invoice-void-unconfirmed-${delivery.id}`, new Date().toISOString()))) {
+          await notifyVanProblem(
+            `Void did not reach QuickBooks — ${engagement.reference}`,
+            `Delivery ${delivery.id} was voided, but no proven invoice was found. Check invoice ${delivery.invoiceSuspectDocNumber ?? delivery.invoiceSuspectId}. ${correctionDetails(delivery)}. QuickBooks was left unchanged.`,
+          );
+        }
+        return saved;
       }
       return await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "none",
@@ -1664,6 +1735,19 @@ async function settleUpdatedInvoice(
       }
     }
     let invoice = await findExistingDeliveryInvoice(delivery, connection, accessToken, http, db);
+    if (!invoice && delivery.invoiceSuspectId) {
+      return markSuspiciousInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        {
+          Id: delivery.invoiceSuspectId ?? "",
+          DocNumber: delivery.invoiceSuspectDocNumber ?? invoiceDocNumber(delivery),
+        },
+        "No proven invoice was found for this correction.",
+      );
+    }
     if (!invoice) {
       const payload = invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName);
       const requestId = invoiceRequestIdFor(delivery);
@@ -1699,6 +1783,20 @@ async function settleUpdatedInvoice(
         invoice,
         "This invoice has no stored SyncToken, so it was left unchanged.",
       );
+    } else if (invoice.EmailStatus === "EmailSent") {
+      const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "manual",
+        invoiceStatus: "manual",
+        invoiceId: invoice.Id,
+        invoiceError: "This invoice was already emailed. Update it in QuickBooks.",
+      });
+      if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+        await notifyVanProblem(
+          `Handle invoice in QuickBooks — ${engagement.reference}`,
+          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed. Enter ${correctionDetails(delivery)} in QuickBooks. The invoice was left unchanged.`,
+        );
+      }
+      return saved;
     } else if (invoice.SyncToken !== delivery.invoiceSyncToken) {
       return markEditedInvoice(db, delivery, lockOwner, engagement, invoice);
     } else {
@@ -1810,6 +1908,76 @@ export async function retryInvoiceNow(
     return { delivery: latest, message: latest.invoiceError ?? "The invoice retry failed." };
   }
   return { delivery: latest, message: "The invoice retry finished." };
+}
+
+export async function confirmNoInvoiceAndCreate(
+  deliveryId: string,
+  options?: { store?: AgentStore; http?: QboHttp },
+) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
+  const db = options?.store ?? (await getAgentStore());
+  const delivery = await db.getDelivery(deliveryId);
+  if (!delivery || delivery.status === "voided") {
+    throw new AgentError("Delivery not found.");
+  }
+  if (delivery.invoiceId) {
+    throw new AgentError("This delivery already has a proven QuickBooks invoice.");
+  }
+  const engagement = await getEngagement(delivery.engagementId);
+  if (!engagement) {
+    throw new AgentError("Engagement not found.");
+  }
+  const http = options?.http ?? defaultQboHttp();
+  const { connection, accessToken } = await ensureAccessToken(db, http);
+  const searched = await searchCreateInvoices(db, delivery, connection, accessToken, http);
+  if (searched.matches.length > 0) {
+    await db.addAudit({
+      id: crypto.randomUUID(),
+      deliveryId: delivery.id,
+      action: "invoice_recheck",
+      reason: "Van confirmed no invoice exists, but the recheck found a matching invoice.",
+      actor: "admin",
+      at: new Date().toISOString(),
+      beforeJson: JSON.stringify(delivery),
+      afterJson: JSON.stringify({ matches: searched.matches.map((row) => row.DocNumber ?? row.Id) }),
+    });
+    if (searched.matches.length === 1 && invoiceMatchesCreate(searched.matches[0], delivery, delivery.qboCustomerId)) {
+      await db.saveDelivery({
+        ...delivery,
+        invoiceId: searched.matches[0].Id,
+        invoiceDocNumber: searched.matches[0].DocNumber ?? invoiceDocNumber(delivery),
+        invoiceSyncToken: searched.matches[0].SyncToken,
+        invoiceStatus: "created",
+        invoiceDesired: "none",
+        invoiceSuspectId: null,
+        invoiceSuspectDocNumber: null,
+        invoiceError: null,
+      });
+      return (await db.getDelivery(delivery.id))!;
+    }
+    throw new AgentError("A matching QuickBooks invoice was found. Check it before creating another.");
+  }
+  await db.addAudit({
+    id: crypto.randomUUID(),
+    deliveryId: delivery.id,
+    action: "invoice_create_confirmed",
+    reason: "No invoice exists for this delivery, create it",
+    actor: "admin",
+    at: new Date().toISOString(),
+    beforeJson: JSON.stringify(delivery),
+    afterJson: JSON.stringify({ invoiceDesired: "create" }),
+  });
+  await db.saveDelivery({
+    ...delivery,
+    invoiceDesired: "create",
+    invoiceStatus: "pending",
+    invoiceNextRetryAt: Date.now(),
+    invoiceSuspectId: delivery.invoiceSuspectId,
+    invoiceSuspectDocNumber: delivery.invoiceSuspectDocNumber,
+  });
+  return (await createInvoiceForDelivery(delivery.id, { store: db, http, notify: true })) ?? delivery;
 }
 
 export async function retryDueInvoices(store?: AgentStore, http?: QboHttp) {

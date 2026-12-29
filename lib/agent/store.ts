@@ -782,6 +782,8 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
     invoicePendingRealmId: row.invoice_pending_realm_id ? String(row.invoice_pending_realm_id) : null,
     invoiceCreateSentAt: row.invoice_create_sent_at == null ? null : Number(row.invoice_create_sent_at),
     invoiceCreateUnknown: asBool(row.invoice_create_unknown),
+    invoiceSuspectId: row.invoice_suspect_id ? String(row.invoice_suspect_id) : null,
+    invoiceSuspectDocNumber: row.invoice_suspect_doc_number ? String(row.invoice_suspect_doc_number) : null,
   };
 }
 
@@ -801,6 +803,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       "invoice_pending_realm_id TEXT",
       "invoice_create_sent_at INTEGER",
       "invoice_create_unknown INTEGER NOT NULL DEFAULT 0",
+      "invoice_suspect_id TEXT",
+      "invoice_suspect_doc_number TEXT",
     ]) {
       try {
         await db.prepare(`ALTER TABLE deliveries ADD COLUMN ${column}`).run();
@@ -1178,7 +1182,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             invoice_sync_token=?, invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?,
             invoice_error=?, invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?,
             invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?, invoice_desired=?, row_version=?,
-            invoice_pending_realm_id=?, invoice_create_sent_at=?, invoice_create_unknown=?
+            invoice_pending_realm_id=?, invoice_create_sent_at=?, invoice_create_unknown=?,
+            invoice_suspect_id=?, invoice_suspect_doc_number=?
            WHERE id=?`,
         )
         .bind(
@@ -1213,6 +1218,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoicePendingRealmId,
           delivery.invoiceCreateSentAt,
           delivery.invoiceCreateUnknown ? 1 : 0,
+          delivery.invoiceSuspectId,
+          delivery.invoiceSuspectDocNumber,
           delivery.id,
         )
         .run();
@@ -1237,6 +1244,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?, qbo_realm_id=?,
             invoice_desired=?, invoice_pending_request_id=?, invoice_pending_body=?, invoice_pending_sync_token=?,
             invoice_pending_kind=?, invoice_pending_realm_id=?, invoice_create_sent_at=?, invoice_create_unknown=?,
+            invoice_suspect_id=?, invoice_suspect_doc_number=?,
             invoice_lock_owner=NULL, invoice_lock_until=NULL
            WHERE id=? AND invoice_lock_owner=? AND row_version=?`,
         )
@@ -1263,6 +1271,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoicePendingRealmId,
           delivery.invoiceCreateSentAt,
           delivery.invoiceCreateUnknown ? 1 : 0,
+          delivery.invoiceSuspectId,
+          delivery.invoiceSuspectDocNumber,
           delivery.id,
           lockOwner,
           delivery.rowVersion,

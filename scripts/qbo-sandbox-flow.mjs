@@ -156,6 +156,25 @@ const stale = await qbo(`/invoice?minorversion=75&requestid=${staleId}`, {
 assert(stale.status !== 200, "stale SyncToken was accepted");
 assert(/5010|Stale Object/i.test(stale.body), `stale write was not a stale-object rejection: ${stale.body}`);
 
+const emailTo = process.env.QBO_SANDBOX_EMAIL;
+if (emailTo) {
+  const beforeEmail = await qbo(`/invoice/${invoice.Id}?minorversion=75`);
+  assert(beforeEmail.status === 200, `read before email failed: ${beforeEmail.body}`);
+  const emailed = await qbo(`/invoice/${invoice.Id}/send?minorversion=75&sendTo=${encodeURIComponent(emailTo)}`, {
+    method: "POST",
+  });
+  assert(emailed.status === 200, `email failed: ${emailed.body}`);
+  const afterEmail = await qbo(`/invoice/${invoice.Id}?minorversion=75`);
+  assert(afterEmail.status === 200, `read after email failed: ${afterEmail.body}`);
+  console.log(
+    afterEmail.json.Invoice.SyncToken === beforeEmail.json.Invoice.SyncToken
+      ? "Emailing the invoice did not change SyncToken."
+      : `Emailing the invoice changed SyncToken from ${beforeEmail.json.Invoice.SyncToken} to ${afterEmail.json.Invoice.SyncToken}.`,
+  );
+} else {
+  console.log("Skipped email SyncToken check. Set QBO_SANDBOX_EMAIL to send only to that address.");
+}
+
 const current = await qbo(`/invoice/${invoice.Id}?minorversion=75`);
 assert(current.status === 200, `read before void failed: ${current.body}`);
 const voidId = `sandbox-void-${Date.now()}`.slice(0, 50);

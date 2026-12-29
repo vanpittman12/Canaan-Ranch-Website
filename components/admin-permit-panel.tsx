@@ -5,6 +5,7 @@ import {
   assignEngagementPermit,
   inviteEngagementPermit,
   retryAdminInvoice,
+  confirmAdminNoInvoice,
   revokeEngagementPermit,
   saveEngagementOverrides,
   voidAdminDelivery,
@@ -197,8 +198,23 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                     </>
                   ) : null}
                 </p>
+                {delivery.invoiceSuspectDocNumber ? (
+                  <p className="mt-1 text-terracotta">
+                    Suspect invoice {delivery.invoiceSuspectDocNumber}. This is not stored as the delivery invoice.
+                  </p>
+                ) : null}
                 {delivery.invoiceError ? (
                   <p className="mt-1 text-terracotta">{delivery.invoiceError}</p>
+                ) : null}
+                {portalOn && !delivery.invoiceId && delivery.status !== "voided" ? (
+                  <AdminPortalForm
+                    action={confirmAdminNoInvoice.bind(null, delivery.id, engagement.id)}
+                    className="mt-3"
+                  >
+                    <button className="btn-secondary" type="submit">
+                      No invoice exists for this delivery, create it
+                    </button>
+                  </AdminPortalForm>
                 ) : null}
                 {delivery.invoiceStatus === "failed" ||
                 delivery.invoiceStatus === "pending" ||

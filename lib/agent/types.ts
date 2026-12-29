@@ -78,6 +78,8 @@ export type DeliveryRecord = {
   invoicePendingRealmId: string | null;
   invoiceCreateSentAt: number | null;
   invoiceCreateUnknown: boolean;
+  invoiceSuspectId: string | null;
+  invoiceSuspectDocNumber: string | null;
 };
 
 export type DeliveryAuditRecord = {

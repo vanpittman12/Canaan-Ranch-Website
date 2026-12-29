@@ -46,6 +46,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { submitAgentDelivery } from "@/app/actions/agent";
 import {
   assignEngagementPermit,
+  confirmAdminNoInvoice,
   deactivateAdminAgent,
   inviteAdminAgent,
   reactivateAdminAgent,
@@ -417,6 +418,13 @@ describe("Canaan agent access on real local D1", () => {
     form.set("agentId", agentA.id);
     const result = await assignEngagementPermit(permit.id, shared!.id, {}, form);
     expect(result.error).toMatch(/Choose an active Canaan agent/);
+  });
+
+  it("requires admin sign-in and portal flags for the confirmed invoice create", async () => {
+    await expect(confirmAdminNoInvoice("missing", "missing", {}, new FormData())).rejects.toThrow(/redirect:\/admin\/login/);
+    await signInAdmin();
+    process.env.AGENT_PORTAL_ENABLED = "false";
+    await expect(confirmAdminNoInvoice("missing", "missing", {}, new FormData())).rejects.toThrow("notFound");
   });
 
   it("returns 404 for setup actions posted while setup is off", async () => {

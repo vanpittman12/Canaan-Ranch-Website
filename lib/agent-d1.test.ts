@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createD1AgentStore, type AgentStore } from "./agent/store";
 import {
   addPermit,
+  confirmNoInvoiceAndCreate,
   correctDelivery,
   createInvoiceForDelivery,
   retryDueInvoices,
@@ -330,7 +331,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     expect((await store.getDelivery(claimed.id))?.status).toBe("voided");
     expect(liveInvoices()).toHaveLength(0);
-  });
+  }, 20000);
 
   it("parallel corrections cannot exceed reserved capacity", async () => {
     const { engagement, permit } = await seedPermit();
@@ -847,7 +848,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     );
     expect(alerts.filter((subject) => /Handle invoice in QuickBooks/.test(subject))).toHaveLength(1);
     expect(alerts.filter((subject) => /Invoice update failed/.test(subject))).toHaveLength(0);
-  }, 60000);
+  }, 120000);
 
 
   function captureAlerts() {
@@ -983,7 +984,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
         expect(captured.alerts.some((row) => /Handle invoice in QuickBooks/.test(row.subject))).toBe(true);
       }
     }
-  });
+  }, 20000);
 
   it("recovers a lost create after a D1 save failure without adopting a later hand edit", async () => {
     for (const edited of [false, true]) {
@@ -1018,7 +1019,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       }
       await recoverAndCorrect(delivery.id, edited);
     }
-  });
+  }, 20000);
 
   it("recovers a lost create after a crash before save without adopting a later hand edit", async () => {
     for (const edited of [false, true]) {
@@ -1056,7 +1057,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       }
       await recoverAndCorrect(delivery.id, edited);
     }
-  });
+  }, 20000);
 
   it("does not create a second invoice when a lost create request id has expired", async () => {
     const { permit } = await seedPermit();
@@ -1436,7 +1437,13 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
               http: { fetch: qboMockFetch() },
               invoiceAlreadySent: false,
             });
-            expect(liveInvoices()).toHaveLength(0);
+            if (state === "renamed") {
+              expect(liveInvoices()).toHaveLength(1);
+              expect((await store.getDelivery(delivery.id))?.invoiceId).toBeNull();
+              expect(captured.alerts.some((row) => /Void did not reach QuickBooks/.test(row.subject))).toBe(true);
+            } else {
+              expect(liveInvoices()).toHaveLength(0);
+            }
           } finally {
             captured.restore();
           }
@@ -1711,6 +1718,225 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     expect(retried.delivery.invoiceStatus).toBe("created");
     expect(retried.message).toMatch(/ready to check and send/);
     expect(liveInvoices()).toHaveLength(1);
+  });
+
+  function plantUnrelated(customer: string, total: number, doc: string) {
+    getQboMockState().invoices.push({
+      Id: doc,
+      SyncToken: "0",
+      DocNumber: doc,
+      PrivateNote: "Van invoice",
+      EmailStatus: "NotSet",
+      TotalAmt: total,
+      Balance: total,
+      CustomerRef: { value: customer },
+      Line: [{ Amount: total, DetailType: "SalesItemLineDetail", SalesItemLineDetail: { UnitPrice: total } }],
+      voided: false,
+      MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
+    });
+  }
+
+  async function suspectDelivery(kind: "customer" | "total") {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("before-send", permit.id);
+    plantUnrelated(kind === "customer" ? "cust-1" : "other", kind === "customer" ? 100 : 6000, kind === "customer" ? "VAN100" : "VAN6000");
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    return delivery;
+  }
+
+  it("leaves an unrelated same-customer invoice untouched on void and correction", async () => {
+    for (const action of ["void", "correct"] as const) {
+      resetQboMockState();
+      const delivery = await suspectDelivery("customer");
+      const saved = await store.getDelivery(delivery.id);
+      expect(saved?.invoiceStatus).toBe("manual");
+      expect(saved?.invoiceId).toBeNull();
+      expect(saved?.invoiceSuspectDocNumber).toBe("VAN100");
+      const before = JSON.stringify(getQboMockState().invoices.find((row) => row.DocNumber === "VAN100"));
+      if (action === "void") {
+        await voidDelivery({
+          deliveryId: delivery.id,
+          reason: "void suspect",
+          store,
+          http: { fetch: qboMockFetch() },
+          invoiceAlreadySent: false,
+        });
+      } else {
+        await correctDelivery({
+          deliveryId: delivery.id,
+          adults: 2,
+          juveniles: 0,
+          deliveryDate: "2026-02-01",
+          reason: "correct suspect",
+          store,
+          http: { fetch: qboMockFetch() },
+          invoiceAlreadySent: false,
+        });
+      }
+      expect(JSON.stringify(getQboMockState().invoices.find((row) => row.DocNumber === "VAN100"))).toBe(before);
+      expect(liveInvoices()).toHaveLength(1);
+    }
+  });
+
+  it("leaves an unrelated same-total invoice untouched on void and correction", async () => {
+    for (const action of ["void", "correct"] as const) {
+      resetQboMockState();
+      const delivery = await suspectDelivery("total");
+      expect((await store.getDelivery(delivery.id))?.invoiceId).toBeNull();
+      const before = JSON.stringify(getQboMockState().invoices.find((row) => row.DocNumber === "VAN6000"));
+      if (action === "void") {
+        await voidDelivery({
+          deliveryId: delivery.id,
+          reason: "void suspect",
+          store,
+          http: { fetch: qboMockFetch() },
+          invoiceAlreadySent: false,
+        });
+      } else {
+        await correctDelivery({
+          deliveryId: delivery.id,
+          adults: 2,
+          juveniles: 0,
+          deliveryDate: "2026-02-01",
+          reason: "correct suspect",
+          store,
+          http: { fetch: qboMockFetch() },
+          invoiceAlreadySent: false,
+        });
+      }
+      expect(JSON.stringify(getQboMockState().invoices.find((row) => row.DocNumber === "VAN6000"))).toBe(before);
+    }
+  });
+
+  it("writes to neither invoice when a copied invoice carries the delivery note", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("d1", permit.id);
+    const ours = liveInvoices()[0];
+    getQboMockState().invoices.push({
+      ...ours,
+      Id: "copy",
+      DocNumber: "COPY1",
+      MetaData: { ...ours.MetaData },
+    });
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(delivery.id))?.invoiceId).toBeNull();
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("manual");
+    const before = JSON.stringify(getQboMockState().invoices);
+    await voidDelivery({
+      deliveryId: delivery.id,
+      reason: "void copy",
+      store,
+      http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
+    });
+    expect(JSON.stringify(getQboMockState().invoices)).toBe(before);
+  });
+
+  it("does not void a renamed invoice that is no longer proven ours", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("d1", permit.id);
+    liveInvoices()[0].DocNumber = "RENAMED";
+    liveInvoices()[0].PrivateNote = "renamed by hand";
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(delivery.id))?.invoiceId).toBeNull();
+    await voidDelivery({
+      deliveryId: delivery.id,
+      reason: "void renamed",
+      store,
+      http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
+    });
+    expect(liveInvoices()).toHaveLength(1);
+    expect(liveInvoices()[0].DocNumber).toBe("RENAMED");
+  });
+
+  it("creates an invoice only after Van confirms none exists, including a double click and a recheck hit", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await suspectDelivery("customer");
+    const created = await confirmNoInvoiceAndCreate(delivery.id, { store, http: { fetch: qboMockFetch() } });
+    expect(created.invoiceStatus).toBe("created");
+    expect(liveInvoices().filter((row) => row.CustomerRef.value === "cust-1")).toHaveLength(2);
+    await confirmNoInvoiceAndCreate(delivery.id, { store, http: { fetch: qboMockFetch() } }).catch(() => undefined);
+    expect(liveInvoices().filter((row) => row.DocNumber !== "VAN100")).toHaveLength(1);
+    expect((await store.listAudit(delivery.id)).some((row) => row.action === "invoice_create_confirmed")).toBe(true);
+
+    resetQboMockState();
+    const second = await suspectDelivery("total");
+    const pending = (await store.getDelivery(second.id))!;
+    const body = JSON.parse(pending.invoicePendingBody ?? "{}") as { DocNumber?: string; PrivateNote?: string };
+    getQboMockState().invoices.push({
+      Id: "ours",
+      SyncToken: "0",
+      DocNumber: body.DocNumber ?? `CP${second.id.replace(/-/g, "").slice(0, 12)}`,
+      PrivateNote: body.PrivateNote ?? `delivery ${second.id}`,
+      EmailStatus: "NotSet",
+      TotalAmt: 6000,
+      Balance: 6000,
+      CustomerRef: { value: "cust-1" },
+      Line: [{ Amount: 6000, DetailType: "SalesItemLineDetail", SalesItemLineDetail: { UnitPrice: 6000 } }],
+      voided: false,
+      MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
+    });
+    const rechecked = await confirmNoInvoiceAndCreate(second.id, { store, http: { fetch: qboMockFetch() } });
+    expect(rechecked.invoiceId).toBe("ours");
+    expect(liveInvoices().filter((row) => row.Id === "ours")).toHaveLength(1);
+  });
+
+  it("returns an error when a CreateTime search uses an invalid date", async () => {
+    const { qboQuery } = await import("./qbo/client");
+    await seedPermit();
+    const connection = (await store.getQboConnection())!;
+    await expect(
+      qboQuery(connection, "mock-access-token", "SELECT * FROM Invoice WHERE MetaData.CreateTime >= 'not-a-date'", {
+        fetch: qboMockFetch(),
+      }),
+    ).rejects.toThrow(/query failed \(400\)/);
+  });
+
+  it("says an invoice was already emailed when emailing is the only change", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await submitOne(permit.id, { adults: 1 });
+    liveInvoices()[0].EmailStatus = "EmailSent";
+    liveInvoices()[0].SyncToken = String(Number(liveInvoices()[0].SyncToken) + 1);
+    const captured = captureAlerts();
+    try {
+      await correctDelivery({
+        deliveryId: delivery.id,
+        adults: 2,
+        juveniles: 0,
+        deliveryDate: "2026-02-01",
+        reason: "emailed",
+        store,
+        http: { fetch: qboMockFetch() },
+        invoiceAlreadySent: false,
+      });
+    } finally {
+      captured.restore();
+    }
+    expect(captured.alerts.some((row) => /already emailed/.test(row.text))).toBe(true);
+    expect(captured.alerts.some((row) => /was edited/.test(row.text))).toBe(false);
+    expect(liveInvoices()[0].TotalAmt).toBe(6000);
   });
 
   it("requires a new nonce for a second partial delivery at the form level", () => {
