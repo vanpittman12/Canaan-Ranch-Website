@@ -96,10 +96,10 @@ const intake: IntakeFields = {
 
 function foundResult(overrides: Partial<FwcGoodResult> = {}): FwcGoodResult {
   return {
-    query: "GTX-26-00123B",
+    query: "GTX-99-90001B",
     result: "found",
-    permit_number: "GTX-26-00123B",
-    application_number: "900123",
+    permit_number: "GTX-99-90001B",
+    application_number: "990001",
     status: "Permit Issued",
     status_id: 11,
     permit_type: "Gopher Tortoise Relocation Permit - Conservation",
@@ -110,7 +110,7 @@ function foundResult(overrides: Partial<FwcGoodResult> = {}): FwcGoodResult {
     adults_authorized: null,
     juveniles_authorized: null,
     agent_name: "Pat Example",
-    agent_gta: "GTA-20-00001A",
+    agent_gta: "GTA-99-90001A",
     recipient_sites: ["Sample Recipient Ranch (Tier1)"],
     recipient_reservations: [
       {
@@ -126,12 +126,12 @@ function foundResult(overrides: Partial<FwcGoodResult> = {}): FwcGoodResult {
     expiration_date: null,
     date_submitted: "2026-03-04",
     amendment: {
-      base_permit_number: "GTX-26-00123",
+      base_permit_number: "GTX-99-90001",
       amendment_letter: "B",
       family: [
         {
-          permit_or_application_number: "GTX-26-00123A",
-          application_number: "900100",
+          permit_or_application_number: "GTX-99-90001A",
+          application_number: "990002",
           status: "Renewed/Amended",
           status_id: 19,
           permit_type: "Gopher Tortoise Relocation Permit - Conservation",
@@ -146,7 +146,7 @@ function foundResult(overrides: Partial<FwcGoodResult> = {}): FwcGoodResult {
   };
 }
 
-function notFoundResult(query = "GTX-26-00123B"): FwcGoodResult {
+function notFoundResult(query = "GTX-99-90001B"): FwcGoodResult {
   return {
     ...foundResult({ query, permit_number: null, result: "not_found" }),
     application_number: null,
@@ -297,11 +297,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     const response = await listPermits(
@@ -323,7 +323,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     const extra = await postResult({
@@ -344,11 +344,11 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     const listed = await listPermitsForLookup();
     expect(listed.permits[0].check_version).toBe(1);
-    await changePermitNumber(permit.id, "GTX-26-00123C");
+    await changePermitNumber(permit.id, "GTX-99-90001C");
     const ignored = await applyFwcResult(
       parseFwcPostedResult({
         permit_id: permit.id,
@@ -361,14 +361,14 @@ describe("FWC permit matching", () => {
     expect(ignored.reason).toBe("permit_changed");
     const check = await (await getFwcStore()).getCheck(permit.id);
     expect(check?.lastGood).toBeNull();
-    expect((await (await getAgentStore()).getPermit(permit.id))?.permitNumber).toBe("GTX-26-00123C");
+    expect((await (await getAgentStore()).getPermit(permit.id))?.permitNumber).toBe("GTX-99-90001C");
   });
 
   it("treats repeated posts as harmless and never lets an older result overwrite a newer one", async () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     const newer = {
@@ -397,11 +397,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     const store = await getAgentStore();
@@ -488,7 +488,7 @@ describe("FWC permit matching", () => {
         lastGood: foundResult({
           status: "Pending",
           status_id: 3,
-          agent_gta: "GTA-20-00999A",
+          agent_gta: "GTA-99-90002A",
           tortoises_authorized: 1,
         }),
         lastErrorResult: null,
@@ -540,7 +540,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -565,7 +565,7 @@ describe("FWC permit matching", () => {
     expect((await (await getFwcStore()).getCheck(permit.id))?.confirmedAt).toBeNull();
 
     await confirmFwcPermit(permit.id);
-    await changePermitNumber(permit.id, "GTX-26-00123C");
+    await changePermitNumber(permit.id, "GTX-99-90001C");
     expect((await (await getFwcStore()).getCheck(permit.id))?.confirmedAt).toBeNull();
   });
 
@@ -573,7 +573,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123A",
+      permitNumber: "GTX-99-90001A",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -582,17 +582,17 @@ describe("FWC permit matching", () => {
         check_version: 1,
         checked_at: "2026-03-21T15:00:00.000Z",
         ...foundResult({
-          query: "GTX-26-00123A",
-          permit_number: "GTX-26-00123A",
+          query: "GTX-99-90001A",
+          permit_number: "GTX-99-90001A",
           status: "Renewed/Amended",
           status_id: 19,
           amendment: {
-            base_permit_number: "GTX-26-00123",
+            base_permit_number: "GTX-99-90001",
             amendment_letter: "A",
             family: [
               {
-                permit_or_application_number: "GTX-26-00123B",
-                application_number: "900123",
+                permit_or_application_number: "GTX-99-90001B",
+                application_number: "990001",
                 status: "Permit Issued",
                 status_id: 11,
                 permit_type: "Gopher Tortoise Relocation Permit - Conservation",
@@ -606,8 +606,8 @@ describe("FWC permit matching", () => {
       }),
     );
     const views = await loadAdminFwcViews(engagement!.id);
-    expect(views[0].amendmentChoices.map((row) => row.permitNumber)).toContain("GTX-26-00123B");
-    expect((await (await getAgentStore()).getPermit(permit.id))?.permitNumber).toBe("GTX-26-00123A");
+    expect(views[0].amendmentChoices.map((row) => row.permitNumber)).toContain("GTX-99-90001B");
+    expect((await (await getAgentStore()).getPermit(permit.id))?.permitNumber).toBe("GTX-99-90001A");
   });
 
   it("suggests one matching agent and suggests none when two agents share a number", async () => {
@@ -615,11 +615,11 @@ describe("FWC permit matching", () => {
     const first = await addAgent({
       name: "Pat Example",
       email: "pat@agent.example",
-      fwcAgentGta: "gta-20-00001 a",
+      fwcAgentGta: "gta-99-90001 a",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -637,7 +637,7 @@ describe("FWC permit matching", () => {
     await addAgent({
       name: "Riley Example",
       email: "riley@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     views = await loadAdminFwcViews(engagement!.id);
     expect(views[0].suggestedAgent).toBeNull();
@@ -648,7 +648,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -664,7 +664,7 @@ describe("FWC permit matching", () => {
         permit_id: permit.id,
         check_version: 1,
         checked_at: "2026-03-22T15:00:00.000Z",
-        query: "GTX-26-00123B",
+        query: "GTX-99-90001B",
         result: "portal_outage",
         detail: "lookup paused",
       }),
@@ -682,11 +682,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat@agent.example",
-      fwcAgentGta: "GTA-20-00999A",
+      fwcAgentGta: "GTA-99-90002A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     const store = await getAgentStore();
@@ -720,7 +720,7 @@ describe("FWC permit matching", () => {
           status: "Pending",
           status_id: 3,
           tortoises_authorized: 1,
-          agent_gta: "GTA-20-00001A",
+          agent_gta: "GTA-99-90001A",
         }),
       }),
     );
@@ -746,11 +746,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     await listPermitsForLookup();
@@ -776,7 +776,7 @@ describe("FWC permit matching", () => {
     for (const html of [listHtml, detailHtml]) {
       expect(html).not.toContain("Sample Applicant");
       expect(html).not.toContain("POLK");
-      expect(html).not.toContain("GTA-20-00001A");
+      expect(html).not.toContain("GTA-99-90001A");
       expect(html).not.toContain("FWC permit check");
       expect(html).not.toContain("not issued");
       expect(html).not.toContain("<script>alert(1)</script>");
@@ -788,7 +788,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     const store = await getAgentStore();
     await listPermitsForLookup();
@@ -800,7 +800,7 @@ describe("FWC permit matching", () => {
         ...notFoundResult(),
       }),
     );
-    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "later")).toBe(false);
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "later")).toBe(false);
     await applyFwcResult(
       parseFwcPostedResult({
         permit_id: permit.id,
@@ -809,14 +809,14 @@ describe("FWC permit matching", () => {
         ...notFoundResult(),
       }),
     );
-    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "again")).toBe(false);
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "again")).toBe(false);
   });
 
   it("hides the admin FWC panel when the flag is off and escapes FWC text when it is on", async () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -844,7 +844,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -865,7 +865,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123A",
+      permitNumber: "GTX-99-90001A",
     });
     const views = async () => (await loadAdminFwcViews(engagement!.id))[0];
     await listPermitsForLookup();
@@ -875,17 +875,17 @@ describe("FWC permit matching", () => {
         check_version: 1,
         checked_at: "2026-03-21T15:00:00.000Z",
         ...foundResult({
-          query: "GTX-26-00123A",
-          permit_number: "GTX-26-00123A",
+          query: "GTX-99-90001A",
+          permit_number: "GTX-99-90001A",
           status: "Renewed/Amended",
           status_id: 19,
           amendment: {
-            base_permit_number: "GTX-26-00123",
+            base_permit_number: "GTX-99-90001",
             amendment_letter: "A",
             family: [
               {
-                permit_or_application_number: "GTX-26-00123B",
-                application_number: "900123",
+                permit_or_application_number: "GTX-99-90001B",
+                application_number: "990001",
                 status: "Permit Issued",
                 status_id: 11,
                 permit_type: "Gopher Tortoise Relocation Permit - Conservation",
@@ -899,10 +899,11 @@ describe("FWC permit matching", () => {
       }),
     );
     const replaced = await views();
+    expect(replaced.statusLabel).toBe("Replaced by a newer version");
     expect(replaced.warnings.map((row) => row.code)).toEqual(["replaced"]);
-    expect(replaced.warnings[0].message).toMatch(/replaced/);
-    expect(replaced.warnings[0].message).toContain("GTX-26-00123B");
+    expect(replaced.warnings[0].message).toContain("GTX-99-90001B");
     expect(replaced.warnings[0].message).not.toMatch(/not issued/);
+    expect(replaced.amendmentChoices.map((row) => row.permitNumber)).toEqual(["GTX-99-90001B"]);
 
     await applyFwcResult(
       parseFwcPostedResult({
@@ -910,12 +911,12 @@ describe("FWC permit matching", () => {
         check_version: 1,
         checked_at: "2026-03-22T15:00:00.000Z",
         ...foundResult({
-          query: "GTX-26-00123A",
-          permit_number: "GTX-26-00123A",
+          query: "GTX-99-90001A",
+          permit_number: "GTX-99-90001A",
           status: "Renewed/Amended",
           status_id: 19,
           amendment: {
-            base_permit_number: "GTX-26-00123",
+            base_permit_number: "GTX-99-90001",
             amendment_letter: "A",
             family: [],
             family_complete: true,
@@ -924,8 +925,10 @@ describe("FWC permit matching", () => {
       }),
     );
     const missingIssued = await views();
+    expect(missingIssued.statusLabel).toBe("Replaced by a newer version");
     expect(missingIssued.warnings[0].message).toMatch(/No current issued version was found/);
     expect(missingIssued.warnings[0].message).toMatch(/Check with FWC/);
+    expect(missingIssued.amendmentChoices).toEqual([]);
 
     await applyFwcResult(
       parseFwcPostedResult({
@@ -933,8 +936,8 @@ describe("FWC permit matching", () => {
         check_version: 1,
         checked_at: "2026-03-23T15:00:00.000Z",
         ...foundResult({
-          query: "GTX-26-00123A",
-          permit_number: "GTX-26-00123A",
+          query: "GTX-99-90001A",
+          permit_number: "GTX-99-90001A",
           status: "Pending",
           status_id: 3,
         }),
@@ -950,11 +953,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat-gta@agent.example",
-      fwcAgentGta: "GTA-13-00013G",
+      fwcAgentGta: "GTA-99-90001A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     await listPermitsForLookup();
@@ -963,18 +966,18 @@ describe("FWC permit matching", () => {
         permit_id: permit.id,
         check_version: 1,
         checked_at: "2026-03-21T15:00:00.000Z",
-        ...foundResult({ agent_gta: "GTA-13-00013H" }),
+        ...foundResult({ agent_gta: "GTA-99-90001B" }),
       }),
     );
     const view = (await loadAdminFwcViews(engagement!.id))[0];
     expect(view.warnings.some((row) => row.code === "agent_differs")).toBe(false);
-    expect(view.lastGood?.agent_gta).toBe("GTA-13-00013H");
-    expect((await (await getAgentStore()).getAgent(agent.id))?.fwcAgentGta).toBe("GTA-13-00013G");
+    expect(view.lastGood?.agent_gta).toBe("GTA-99-90001B");
+    expect((await (await getAgentStore()).getAgent(agent.id))?.fwcAgentGta).toBe("GTA-99-90001A");
 
     await addAgent({
       name: "Riley Example",
       email: "riley-gta@agent.example",
-      fwcAgentGta: "GTA-13-00013J",
+      fwcAgentGta: "GTA-99-90001C",
     });
     const two = (await loadAdminFwcViews(engagement!.id))[0];
     expect(two.suggestedAgent).toBeNull();
@@ -985,7 +988,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     const listed = await listPermitsForLookup();
     expect(listed.permits[0].check_version).toBe(1);
@@ -1020,7 +1023,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     const now = new Date("2026-03-21T15:00:00.000Z");
@@ -1061,7 +1064,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     const store = await getAgentStore();
     await listPermitsForLookup();
@@ -1073,7 +1076,7 @@ describe("FWC permit matching", () => {
         ...notFoundResult(),
       }),
     );
-    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "later")).toBe(false);
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "later")).toBe(false);
     await applyFwcResult(
       parseFwcPostedResult({
         permit_id: permit.id,
@@ -1082,8 +1085,8 @@ describe("FWC permit matching", () => {
         ...foundResult(),
       }),
     );
-    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "cleared")).toBe(true);
-    await store.clearAlert(`fwc-mismatch-${permit.id}-not_found`);
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "cleared")).toBe(true);
+    await store.clearAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`);
     await applyFwcResult(
       parseFwcPostedResult({
         permit_id: permit.id,
@@ -1092,7 +1095,7 @@ describe("FWC permit matching", () => {
         ...notFoundResult(),
       }),
     );
-    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-not_found`, "again")).toBe(false);
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "again")).toBe(false);
   });
 
   it("hides the assign suggestion when that agent is already assigned", async () => {
@@ -1100,11 +1103,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat-assigned@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     await listPermitsForLookup();
@@ -1126,11 +1129,11 @@ describe("FWC permit matching", () => {
     const agent = await addAgent({
       name: "Pat Example",
       email: "pat-delivery@agent.example",
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       agentId: agent.id,
     });
     const store = await getAgentStore();
@@ -1164,14 +1167,14 @@ describe("FWC permit matching", () => {
       now: new Date("2026-02-01T15:00:00.000Z"),
       http: { fetch: qboMockFetch() },
     });
-    await changePermitNumber(permit.id, "GTX-26-00123C");
+    await changePermitNumber(permit.id, "GTX-99-90001C");
     const saved = await store.getDelivery(delivery.id);
-    expect(saved?.permitNumber).toBe("GTX-26-00123B");
+    expect(saved?.permitNumber).toBe("GTX-99-90001B");
     const invoice = getQboMockState().invoices[0];
-    expect(JSON.stringify(invoice)).toContain("GTX-26-00123B");
-    expect(JSON.stringify(invoice)).not.toContain("GTX-26-00123C");
+    expect(JSON.stringify(invoice)).toContain("GTX-99-90001B");
+    expect(JSON.stringify(invoice)).not.toContain("GTX-99-90001C");
     const html = renderToStaticMarkup(await AdminPermitPanel({ engagement: engagement! }));
-    expect(html).toContain("Submitted under permit GTX-26-00123B");
+    expect(html).toContain("Submitted under permit GTX-99-90001B");
     expect(html).toContain("Existing deliveries and invoices keep the permit number they were saved with.");
   });
 
@@ -1179,7 +1182,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await saveEngagement({ ...engagement!, archivedAt: new Date().toISOString() });
     expect((await listPermitsForLookup({ refresh: true })).permits).toHaveLength(0);
@@ -1196,7 +1199,7 @@ describe("FWC permit matching", () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
       store: agents,
     });
     await listPermitsForLookup({ agentStore: agents, fwcStore: fwc });
@@ -1220,7 +1223,11 @@ describe("FWC permit matching", () => {
     const check = await fwc.getCheck(permit.id);
     const olderWrite = await fwc.saveCheckResult(
       { ...check!, lastResultAt: "2026-03-20T15:00:00.000Z", lastGood: foundResult({ county: "LEE" }) },
-      "2026-03-23T15:00:00.000Z",
+      {
+        expectedCheckVersion: check!.checkVersion,
+        expectedPermitNumber: "GTX-99-90001B",
+        futureCutoffIso: "2026-03-23T15:00:00.000Z",
+      },
     );
     expect(olderWrite).toBe(false);
     expect((await fwc.getCheck(permit.id))?.lastGood?.county).toBe("POLK");
@@ -1249,10 +1256,10 @@ describe("FWC permit matching", () => {
       invitedAt: null,
       deactivatedAt: null,
       createdAt: new Date().toISOString(),
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
     await applyMigration(runtimeFirst);
-    expect((await runtimeAgents.getAgent("agent-runtime"))?.fwcAgentGta).toBe("GTA-20-00001A");
+    expect((await runtimeAgents.getAgent("agent-runtime"))?.fwcAgentGta).toBe("GTA-99-90001A");
 
     const migrationFirst = sqliteD1();
     await migrationFirst
@@ -1279,16 +1286,16 @@ describe("FWC permit matching", () => {
       invitedAt: null,
       deactivatedAt: null,
       createdAt: new Date().toISOString(),
-      fwcAgentGta: "GTA-20-00001A",
+      fwcAgentGta: "GTA-99-90001A",
     });
-    expect((await migratedAgents.getAgent("agent-migration"))?.fwcAgentGta).toBe("GTA-20-00001A");
+    expect((await migratedAgents.getAgent("agent-migration"))?.fwcAgentGta).toBe("GTA-99-90001A");
   });
 
   it("shows Last checked in Eastern time with its label", async () => {
     const engagement = await seedExecuted();
     const permit = await addPermit({
       engagementId: engagement!.id,
-      permitNumber: "GTX-26-00123B",
+      permitNumber: "GTX-99-90001B",
     });
     await listPermitsForLookup();
     await applyFwcResult(
@@ -1303,5 +1310,142 @@ describe("FWC permit matching", () => {
     expect(html).toContain("Last checked");
     expect(html).toContain("ET");
     expect(html).not.toContain(" MT");
+  });
+
+  it("alerts again when the permit number changes and the same mismatch remains", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-99-90001B",
+    });
+    const store = await getAgentStore();
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...notFoundResult("GTX-99-90001B"),
+      }),
+    );
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_found`, "later")).toBe(false);
+    await changePermitNumber(permit.id, "GTX-99-90001C");
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 2,
+        checked_at: "2026-03-22T15:00:00.000Z",
+        ...notFoundResult("GTX-99-90001C"),
+      }),
+    );
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001C-not_found`, "fresh")).toBe(false);
+  });
+
+  it("does not overwrite a Check again that lands between the result read and write", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-99-90001B",
+    });
+    await listPermitsForLookup();
+    const fwc = await getFwcStore();
+    let injected = false;
+    const racing = {
+      ...fwc,
+      saveCheckResult: async (...args: Parameters<typeof fwc.saveCheckResult>) => {
+        if (!injected) {
+          injected = true;
+          await requestFwcRecheck(permit.id);
+        }
+        return fwc.saveCheckResult(...args);
+      },
+    };
+    const outcome = await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult(),
+      }),
+      { fwcStore: racing },
+    );
+    expect(outcome.accepted).toBe(true);
+    const check = await fwc.getCheck(permit.id);
+    expect(check?.checkVersion).toBe(2);
+    expect(check?.recheckRequested).toBe(true);
+    expect(check?.lastGood?.applicant_name).toBe("Sample Applicant LLC");
+  });
+
+  it("does not email again when one of two warnings clears and the other remains", async () => {
+    const engagement = await seedExecuted();
+    const agent = await addAgent({
+      name: "Pat Example",
+      email: "pat-two-warnings@agent.example",
+      fwcAgentGta: "GTA-99-90002A",
+    });
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-99-90001B",
+      agentId: agent.id,
+    });
+    const store = await getAgentStore();
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult({
+          status: "Pending",
+          status_id: 3,
+          agent_gta: "GTA-99-90001A",
+        }),
+      }),
+    );
+    expect(
+      await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-agent_differs,not_issued`, "later"),
+    ).toBe(false);
+    await updateAgent({
+      agentId: agent.id,
+      name: agent.name,
+      email: agent.email,
+      fwcAgentGta: "GTA-99-90001A",
+    });
+    expect(await store.claimAlert(`fwc-mismatch-${permit.id}-GTX-99-90001B-not_issued`, "remain")).toBe(true);
+    expect((await (await getFwcStore()).getCheck(permit.id))?.lastMismatchFingerprint).toBe("not_issued");
+  });
+
+  it("shows one replaced status and does not offer the same permit number", async () => {
+    const engagement = await seedExecuted();
+    const permit = await addPermit({
+      engagementId: engagement!.id,
+      permitNumber: "GTX-99-90001A",
+    });
+    await listPermitsForLookup();
+    await applyFwcResult(
+      parseFwcPostedResult({
+        permit_id: permit.id,
+        check_version: 1,
+        checked_at: "2026-03-21T15:00:00.000Z",
+        ...foundResult({
+          query: "GTX-99-90001A",
+          permit_number: "GTX-99-90001A",
+          status: "Renewed/Amended",
+          status_id: 19,
+          amendment: {
+            base_permit_number: "GTX-99-90001",
+            amendment_letter: "A",
+            family: [],
+            family_complete: true,
+          },
+        }),
+      }),
+    );
+    const html = renderToStaticMarkup(await AdminPermitPanel({ engagement: engagement! }));
+    expect(html).toContain("Replaced by a newer version");
+    expect(html).not.toContain("Renewed/Amended");
+    expect(html).not.toContain("FWC shows more than one version");
+    expect(html).not.toContain("Use GTX-99-90001A");
   });
 });

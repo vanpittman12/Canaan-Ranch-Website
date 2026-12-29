@@ -3,7 +3,7 @@ import { notifyVanProblem } from "../agent/notify";
 import { fwcMatchEnabled } from "../feature-flags";
 import { getEngagement } from "../store";
 import { identifyingFingerprint, normalizePermitNumber } from "./normalize";
-import { emptyCheck, getFwcStore, type FwcStore } from "./store";
+import { emptyCheck, getFwcStore, type CheckWriteGuard, type FwcStore } from "./store";
 import type { FwcCheckRecord, FwcListedPermit, FwcPostedResult } from "./types";
 import {
   FWC_STALE_MS,
@@ -97,7 +97,38 @@ export async function listPermitsForLookup(options?: {
       listedPermitNumber: permit.permitNumber,
       listedVersion: check.checkVersion,
     };
-    await fwc.saveCheck(next);
+    const guard = { expectedCheckVersion: check.checkVersion, expectedPermitNumber: permit.permitNumber };
+    let wrote = await fwc.saveCheckIfCurrent(next, guard);
+    if (!wrote) {
+      const permitAgain = await agents.getPermit(permit.id);
+      const checkAgain = permitAgain ? await fwc.getCheck(permit.id) : null;
+      if (
+        permitAgain &&
+        checkAgain &&
+        permitAgain.status === "active" &&
+        (options?.refresh || needsLookup(permitAgain.permitNumber, checkAgain))
+      ) {
+        wrote = await fwc.saveCheckIfCurrent(
+          {
+            ...checkAgain,
+            listedPermitNumber: permitAgain.permitNumber,
+            listedVersion: checkAgain.checkVersion,
+          },
+          {
+            expectedCheckVersion: checkAgain.checkVersion,
+            expectedPermitNumber: permitAgain.permitNumber,
+          },
+        );
+        if (wrote) {
+          listed.push({
+            id: permitAgain.id,
+            permit_number: permitAgain.permitNumber,
+            check_version: checkAgain.checkVersion,
+          });
+        }
+      }
+      continue;
+    }
     listed.push({
       id: permit.id,
       permit_number: permit.permitNumber,
@@ -127,24 +158,31 @@ function fingerprintFor(permitNumber: string, check: FwcCheckRecord) {
   });
 }
 
-async function alertMismatch(permitId: string, fingerprint: string, agents: AgentStore) {
+function mismatchAlertKey(permitId: string, permitNumber: string, fingerprint: string) {
+  return `fwc-mismatch-${permitId}-${normalizePermitNumber(permitNumber)}-${fingerprint}`;
+}
+
+function warningCodes(fingerprint: string | null) {
+  return new Set((fingerprint ?? "").split(",").filter(Boolean));
+}
+
+async function alertMismatch(permitId: string, permitNumber: string, fingerprint: string, agents: AgentStore) {
   if (!fingerprint) {
     return;
   }
-  const key = `fwc-mismatch-${permitId}-${fingerprint}`;
+  const key = mismatchAlertKey(permitId, permitNumber, fingerprint);
   if (!(await agents.claimAlert(key, new Date().toISOString()))) {
     return;
   }
-  const permit = await agents.getPermit(permitId);
   await notifyVanProblem(
     "FWC permit check needs a look",
-    `A permit check found a mismatch on permit ${permit?.permitNumber ?? permitId}. Open the engagement in admin to review it. Deliveries are not blocked.`,
+    `A permit check found a mismatch on permit ${permitNumber}. Open the engagement in admin to review it. Deliveries are not blocked.`,
   );
 }
 
 export async function refreshFwcAlertsForPermit(
   permitId: string,
-  options?: { agentStore?: AgentStore; fwcStore?: FwcStore; now?: Date },
+  options?: { agentStore?: AgentStore; fwcStore?: FwcStore; now?: Date; retried?: boolean },
 ) {
   if (!fwcMatchEnabled()) {
     return;
@@ -166,20 +204,29 @@ export async function refreshFwcAlertsForPermit(
     now: options?.now,
   });
   const fingerprint = mismatchFingerprint(view.warnings);
+  const previous = warningCodes(check.lastMismatchFingerprint);
+  const current = warningCodes(fingerprint);
+  const added = [...current].filter((code) => !previous.has(code));
   if (check.lastMismatchFingerprint && check.lastMismatchFingerprint !== fingerprint) {
-    await agents.clearAlert(`fwc-mismatch-${permitId}-${check.lastMismatchFingerprint}`);
+    await agents.clearAlert(mismatchAlertKey(permitId, permit.permitNumber, check.lastMismatchFingerprint));
   }
-  if (fingerprint && fingerprint !== check.lastMismatchFingerprint) {
-    await alertMismatch(permitId, fingerprint, agents);
+  if (added.length > 0) {
+    await alertMismatch(permitId, permit.permitNumber, fingerprint, agents);
   }
   if (fingerprint !== check.lastMismatchFingerprint) {
-    await fwc.saveCheck({ ...check, lastMismatchFingerprint: fingerprint || null });
+    const wrote = await fwc.saveCheckIfCurrent(
+      { ...check, lastMismatchFingerprint: fingerprint || null },
+      { expectedCheckVersion: check.checkVersion, expectedPermitNumber: permit.permitNumber },
+    );
+    if (!wrote && !options?.retried) {
+      await refreshFwcAlertsForPermit(permitId, { ...options, retried: true });
+    }
   }
 }
 
 export async function applyFwcResult(
   posted: FwcPostedResult,
-  options?: { agentStore?: AgentStore; fwcStore?: FwcStore; now?: Date },
+  options?: { agentStore?: AgentStore; fwcStore?: FwcStore; now?: Date; retried?: boolean },
 ) {
   if (!fwcMatchEnabled()) {
     throw new FwcError("FWC matching is switched off.");
@@ -231,7 +278,15 @@ export async function applyFwcResult(
       lastErrorDetail: "detail" in posted.payload ? posted.payload.detail : null,
       lastErrorAt: posted.checked_at,
     };
-    if (!(await fwc.saveCheckResult(next, futureCutoffIso(now)))) {
+    const errorGuard: CheckWriteGuard = {
+      expectedCheckVersion: check.checkVersion,
+      expectedPermitNumber: permit.permitNumber,
+      futureCutoffIso: futureCutoffIso(now),
+    };
+    if (!(await fwc.saveCheckResult(next, errorGuard))) {
+      if (!options?.retried) {
+        return applyFwcResult(posted, { ...options, retried: true });
+      }
       return { accepted: false, reason: "older_result" as const };
     }
     if (posted.payload.result === "login_failed") {
@@ -273,7 +328,22 @@ export async function applyFwcResult(
     next.confirmedAt = null;
     next.confirmedFingerprint = null;
   }
-  if (!(await fwc.saveCheckResult(next, futureCutoffIso(now)))) {
+  const resultGuard: CheckWriteGuard = {
+    expectedCheckVersion: check.checkVersion,
+    expectedPermitNumber: permit.permitNumber,
+    futureCutoffIso: futureCutoffIso(now),
+  };
+  if (!(await fwc.saveCheckResult(next, resultGuard))) {
+    if (!options?.retried) {
+      return applyFwcResult(posted, { ...options, retried: true });
+    }
+    const permitAgain = await agents.getPermit(posted.permit_id);
+    if (
+      !permitAgain ||
+      normalizePermitNumber(permitAgain.permitNumber) !== normalizePermitNumber(posted.payload.query)
+    ) {
+      return { accepted: false, reason: "permit_changed" as const };
+    }
     return { accepted: false, reason: "older_result" as const };
   }
   await fwc.saveLookupState({ lastSuccessAt: posted.checked_at, lastAttemptAt: posted.checked_at });
@@ -351,6 +421,9 @@ export async function changePermitNumber(
   }
   await agents.upsertPermit({ ...permit, permitNumber: nextNumber });
   const check = await ensureCheck(permitId, fwc);
+  if (check.lastMismatchFingerprint) {
+    await agents.clearAlert(mismatchAlertKey(permitId, permit.permitNumber, check.lastMismatchFingerprint));
+  }
   await fwc.saveCheck({
     ...check,
     checkVersion: check.checkVersion + 1,

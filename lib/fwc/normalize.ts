@@ -5,7 +5,7 @@ export function normalizePermitNumber(value: string | null | undefined) {
 
 /**
  * GTA numbers: ignore case and spaces, and drop the ending letter.
- * The letter changes on renewal, so GTA-13-00013G and GTA-13-00013H are the
+ * The letter changes on renewal, so GTA-99-90001A and GTA-99-90001B are the
  * same agent. Display the number as given.
  */
 export function normalizeGta(value: string | null | undefined) {

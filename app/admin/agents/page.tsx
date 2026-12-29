@@ -65,7 +65,7 @@ export default async function AdminAgentsPage() {
           {fwcOn ? (
             <label className="block" htmlFor="agentGta">
               <span className="type-label">FWC agent number (optional)</span>
-              <input id="agentGta" className="field-control" name="fwcAgentGta" placeholder="GTA-20-00001A" />
+              <input id="agentGta" className="field-control" name="fwcAgentGta" placeholder="GTA-99-90001A" />
             </label>
           ) : null}
           <button className="btn-secondary" type="submit">
@@ -111,7 +111,7 @@ export default async function AdminAgentsPage() {
                     className="field-control"
                     name="fwcAgentGta"
                     defaultValue={agent.fwcAgentGta ?? ""}
-                    placeholder="GTA-20-00001A"
+                    placeholder="GTA-99-90001A"
                   />
                 ) : null}
                 <button className="btn-secondary" type="submit">

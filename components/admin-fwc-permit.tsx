@@ -55,7 +55,7 @@ export function AdminFwcPermit({
         <dl className="grid gap-2 text-sm">
           <div>
             <dt className="text-muted">FWC status</dt>
-            <dd>{text(good.status)}</dd>
+            <dd>{text(view.statusLabel ?? good.status)}</dd>
           </div>
           <div>
             <dt className="text-muted">County</dt>

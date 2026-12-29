@@ -19,10 +19,17 @@ type D1Binding = {
   batch(statements: D1Statement[]): Promise<Array<{ meta?: { changes?: number } }>>;
 };
 
+export type CheckWriteGuard = {
+  expectedCheckVersion: number;
+  expectedPermitNumber: string;
+  futureCutoffIso?: string;
+};
+
 export type FwcStore = {
   getCheck(permitId: string): Promise<FwcCheckRecord | null>;
   saveCheck(check: FwcCheckRecord): Promise<void>;
-  saveCheckResult(check: FwcCheckRecord, futureCutoffIso: string): Promise<boolean>;
+  saveCheckIfCurrent(check: FwcCheckRecord, guard: CheckWriteGuard): Promise<boolean>;
+  saveCheckResult(check: FwcCheckRecord, guard: CheckWriteGuard): Promise<boolean>;
   getLookupState(): Promise<FwcLookupState>;
   saveLookupState(state: FwcLookupState): Promise<void>;
 };
@@ -38,6 +45,10 @@ function resultMayReplace(existing: FwcCheckRecord | null, incoming: FwcCheckRec
     return false;
   }
   return incoming.lastResultAt >= existing.lastResultAt;
+}
+
+function versionMatches(existing: FwcCheckRecord | null, guard: CheckWriteGuard) {
+  return Boolean(existing && existing.checkVersion === guard.expectedCheckVersion);
 }
 
 type MemoryData = {
@@ -155,9 +166,20 @@ export function createMemoryFwcStore(): FwcStore {
       }
       await saveMemoryToDisk();
     },
-    async saveCheckResult(check, futureCutoffIso) {
+    async saveCheckIfCurrent(check, guard) {
       const existing = memory.checks.find((row) => row.permitId === check.permitId) ?? null;
-      if (!resultMayReplace(existing, check, futureCutoffIso)) {
+      if (!versionMatches(existing, guard)) {
+        return false;
+      }
+      await this.saveCheck(check);
+      return true;
+    },
+    async saveCheckResult(check, guard) {
+      const existing = memory.checks.find((row) => row.permitId === check.permitId) ?? null;
+      if (!versionMatches(existing, guard)) {
+        return false;
+      }
+      if (!resultMayReplace(existing, check, guard.futureCutoffIso ?? "")) {
         return false;
       }
       await this.saveCheck(check);
@@ -240,40 +262,35 @@ export function createD1FwcStore(db: D1Binding): FwcStore {
         )
         .run();
     },
-    async saveCheckResult(check, futureCutoffIso) {
+    async saveCheckIfCurrent(check, guard) {
       await ensure();
       const result = await db
         .prepare(
-          `INSERT INTO fwc_permit_checks (
-            permit_id, check_version, listed_permit_number, listed_version,
-            last_success_permit_number, last_success_version, recheck_requested,
-            last_result, last_success_at, last_result_at, last_good_json,
-            last_error_result, last_error_detail, last_error_at,
-            confirmed_at, confirmed_fingerprint, last_mismatch_fingerprint
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(permit_id) DO UPDATE SET
-            check_version=excluded.check_version,
-            listed_permit_number=excluded.listed_permit_number,
-            listed_version=excluded.listed_version,
-            last_success_permit_number=excluded.last_success_permit_number,
-            last_success_version=excluded.last_success_version,
-            recheck_requested=excluded.recheck_requested,
-            last_result=excluded.last_result,
-            last_success_at=excluded.last_success_at,
-            last_result_at=excluded.last_result_at,
-            last_good_json=excluded.last_good_json,
-            last_error_result=excluded.last_error_result,
-            last_error_detail=excluded.last_error_detail,
-            last_error_at=excluded.last_error_at,
-            confirmed_at=excluded.confirmed_at,
-            confirmed_fingerprint=excluded.confirmed_fingerprint,
-            last_mismatch_fingerprint=excluded.last_mismatch_fingerprint
-          WHERE fwc_permit_checks.last_result_at IS NULL
-             OR fwc_permit_checks.last_result_at <= excluded.last_result_at
-             OR fwc_permit_checks.last_result_at > ?`,
+          `UPDATE fwc_permit_checks SET
+            check_version=?,
+            listed_permit_number=?,
+            listed_version=?,
+            last_success_permit_number=?,
+            last_success_version=?,
+            recheck_requested=?,
+            last_result=?,
+            last_success_at=?,
+            last_result_at=?,
+            last_good_json=?,
+            last_error_result=?,
+            last_error_detail=?,
+            last_error_at=?,
+            confirmed_at=?,
+            confirmed_fingerprint=?,
+            last_mismatch_fingerprint=?
+          WHERE permit_id = ?
+            AND check_version = ?
+            AND EXISTS (
+              SELECT 1 FROM engagement_permits
+              WHERE id = fwc_permit_checks.permit_id AND permit_number = ?
+            )`,
         )
         .bind(
-          check.permitId,
           check.checkVersion,
           check.listedPermitNumber,
           check.listedVersion,
@@ -290,7 +307,68 @@ export function createD1FwcStore(db: D1Binding): FwcStore {
           check.confirmedAt,
           check.confirmedFingerprint,
           check.lastMismatchFingerprint,
-          futureCutoffIso,
+          check.permitId,
+          guard.expectedCheckVersion,
+          guard.expectedPermitNumber,
+        )
+        .run();
+      return (result.meta?.changes ?? 0) > 0;
+    },
+    async saveCheckResult(check, guard) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `UPDATE fwc_permit_checks SET
+            check_version=?,
+            listed_permit_number=?,
+            listed_version=?,
+            last_success_permit_number=?,
+            last_success_version=?,
+            recheck_requested=?,
+            last_result=?,
+            last_success_at=?,
+            last_result_at=?,
+            last_good_json=?,
+            last_error_result=?,
+            last_error_detail=?,
+            last_error_at=?,
+            confirmed_at=?,
+            confirmed_fingerprint=?,
+            last_mismatch_fingerprint=?
+          WHERE permit_id = ?
+            AND check_version = ?
+            AND EXISTS (
+              SELECT 1 FROM engagement_permits
+              WHERE id = fwc_permit_checks.permit_id AND permit_number = ?
+            )
+            AND (
+              last_result_at IS NULL
+              OR last_result_at <= ?
+              OR last_result_at > ?
+            )`,
+        )
+        .bind(
+          check.checkVersion,
+          check.listedPermitNumber,
+          check.listedVersion,
+          check.lastSuccessPermitNumber,
+          check.lastSuccessVersion,
+          check.recheckRequested ? 1 : 0,
+          check.lastResult,
+          check.lastSuccessAt,
+          check.lastResultAt,
+          check.lastGood ? JSON.stringify(check.lastGood) : null,
+          check.lastErrorResult,
+          check.lastErrorDetail,
+          check.lastErrorAt,
+          check.confirmedAt,
+          check.confirmedFingerprint,
+          check.lastMismatchFingerprint,
+          check.permitId,
+          guard.expectedCheckVersion,
+          guard.expectedPermitNumber,
+          check.lastResultAt,
+          guard.futureCutoffIso ?? "",
         )
         .run();
       return (result.meta?.changes ?? 0) > 0;

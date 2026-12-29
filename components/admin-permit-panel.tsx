@@ -132,6 +132,7 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                     lastErrorAt: null,
                     lastErrorResult: null,
                     lastGood: null,
+                    statusLabel: null,
                     confirmedAt: null,
                     missing: true,
                     stale: false,

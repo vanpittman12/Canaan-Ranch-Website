@@ -130,6 +130,7 @@ export type FwcPermitView = {
   lastErrorAt: string | null;
   lastErrorResult: FwcErrorResult | null;
   lastGood: FwcGoodResult | null;
+  statusLabel: string | null;
   confirmedAt: string | null;
   missing: boolean;
   stale: boolean;

@@ -70,7 +70,9 @@ export function amendmentChoicesFor(permitNumber: string, good: FwcGoodResult | 
       amendmentLetter: good.amendment?.amendment_letter ?? null,
     });
   }
-  return choices;
+  return choices.filter(
+    (choice) => normalizePermitNumber(choice.permitNumber) !== normalizePermitNumber(permitNumber),
+  );
 }
 
 export function matchingAgents(agents: AgentRecord[], fwcGta: string | null) {
@@ -180,6 +182,10 @@ export function buildPermitView(input: {
     lastErrorAt: check?.lastErrorAt ?? null,
     lastErrorResult: check?.lastErrorResult ?? null,
     lastGood,
+    statusLabel:
+      lastGood?.result === "found" && lastGood.status_id === FWC_RENEWED_STATUS_ID
+        ? "Replaced by a newer version"
+        : (lastGood?.status ?? null),
     confirmedAt: check?.confirmedAt ?? null,
     missing,
     stale,
