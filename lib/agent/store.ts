@@ -52,7 +52,13 @@ export type AgentStore = {
   listDeliveries(engagementId: string): Promise<DeliveryRecord[]>;
   listDeliveriesForPermit(permitId: string): Promise<DeliveryRecord[]>;
   saveDelivery(delivery: DeliveryRecord): Promise<void>;
+  markInvoiceManual(id: string, rowVersion: number, error: string): Promise<boolean>;
   saveInvoiceResult(delivery: DeliveryRecord, lockOwner: string): Promise<boolean>;
+  rememberInvoice(
+    id: string,
+    invoice: { invoiceId: string; docNumber: string | null; syncToken: string | null; realmId: string | null },
+  ): Promise<void>;
+  releaseInvoiceLock(id: string, lockOwner: string): Promise<void>;
   recordDelivery(
     delivery: DeliveryRecord,
     reserved: number,
@@ -139,6 +145,11 @@ async function loadMemoryFromDisk() {
   try {
     const raw = await readFile(dataPath(), "utf8");
     memory = { ...emptyMemory(), ...(JSON.parse(raw) as MemoryData) };
+    memory.deliveries = memory.deliveries.map((row) => ({
+      ...row,
+      invoiceDesired: row.invoiceDesired ?? (row.status === "voided" ? "none" : row.invoiceStatus === "created" ? "none" : "create"),
+      rowVersion: row.rowVersion ?? 1,
+    }));
   } catch {
     /* first run */
   }
@@ -316,15 +327,65 @@ export function createMemoryAgentStore(): AgentStore {
         await saveMemoryToDisk();
       });
     },
+    async markInvoiceManual(id, rowVersion, error) {
+      return withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (!row || row.rowVersion !== rowVersion) {
+          return false;
+        }
+        row.invoiceDesired = "manual";
+        row.invoiceStatus = "manual";
+        row.invoiceError = error;
+        await saveMemoryToDisk();
+        return true;
+      });
+    },
     async saveInvoiceResult(delivery, lockOwner) {
       return withMemoryLock(async () => {
         const index = memory.deliveries.findIndex((row) => row.id === delivery.id);
-        if (index === -1 || memory.deliveries[index].invoiceLockOwner !== lockOwner) {
+        if (
+          index === -1 ||
+          memory.deliveries[index].invoiceLockOwner !== lockOwner ||
+          memory.deliveries[index].rowVersion !== delivery.rowVersion
+        ) {
           return false;
         }
         memory.deliveries[index] = { ...delivery, invoiceLockOwner: null, invoiceLockUntil: null };
         await saveMemoryToDisk();
         return true;
+      });
+    },
+    async rememberInvoice(id, invoice) {
+      await withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (!row) {
+          return;
+        }
+        row.invoiceId = invoice.invoiceId;
+        row.invoiceDocNumber = invoice.docNumber;
+        row.invoiceSyncToken = invoice.syncToken;
+        row.qboRealmId = invoice.realmId;
+        if (row.invoiceDesired !== "manual" && row.invoiceDesired !== "none") {
+          row.invoiceStatus = "pending";
+          row.invoiceNextRetryAt = Date.now();
+        }
+        row.invoiceLockOwner = null;
+        row.invoiceLockUntil = null;
+        await saveMemoryToDisk();
+      });
+    },
+    async releaseInvoiceLock(id, lockOwner) {
+      await withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (row?.invoiceLockOwner === lockOwner) {
+          row.invoiceLockOwner = null;
+          row.invoiceLockUntil = null;
+          if (row.invoiceStatus === "creating") {
+            row.invoiceStatus = "pending";
+            row.invoiceNextRetryAt = Date.now();
+          }
+        }
+        await saveMemoryToDisk();
       });
     },
     async recordDelivery(delivery, reserved, override) {
@@ -356,6 +417,12 @@ export function createMemoryAgentStore(): AgentStore {
         }
         const previous = { ...row };
         row.status = "voided";
+        row.rowVersion += 1;
+        if (row.invoiceDesired !== "manual") {
+          row.invoiceDesired = "void";
+          row.invoiceStatus = "pending";
+          row.invoiceNextRetryAt = Date.now();
+        }
         await saveMemoryToDisk();
         return previous;
       });
@@ -363,7 +430,7 @@ export function createMemoryAgentStore(): AgentStore {
     async applyCorrection(next, reserved, override) {
       return withMemoryLock(async () => {
         const row = memory.deliveries.find((item) => item.id === next.id);
-        if (!row || row.status === "voided") {
+        if (!row || row.status === "voided" || row.rowVersion !== next.rowVersion) {
           return "missing";
         }
         const accepted = memory.deliveries
@@ -372,7 +439,19 @@ export function createMemoryAgentStore(): AgentStore {
         if (!override && accepted + next.adults + next.juveniles > reserved) {
           return "capacity";
         }
-        Object.assign(row, next);
+        row.deliveryDate = next.deliveryDate;
+        row.adults = next.adults;
+        row.juveniles = next.juveniles;
+        row.adultAmount = next.adultAmount;
+        row.juvenileAmount = next.juvenileAmount;
+        row.totalAmount = next.totalAmount;
+        row.status = "corrected";
+        row.rowVersion += 1;
+        if (row.invoiceDesired !== "manual") {
+          row.invoiceDesired = "update";
+          row.invoiceStatus = "pending";
+          row.invoiceNextRetryAt = Date.now();
+        }
         await saveMemoryToDisk();
         return "ok";
       });
@@ -380,7 +459,10 @@ export function createMemoryAgentStore(): AgentStore {
     async claimInvoiceWork(id, now, owner, ttlMs) {
       return withMemoryLock(async () => {
         const row = memory.deliveries.find((item) => item.id === id);
-        if (!row || row.status === "voided") {
+        if (!row || !["create", "update", "void"].includes(row.invoiceDesired)) {
+          return null;
+        }
+        if (row.invoiceLockUntil && row.invoiceLockUntil > now) {
           return null;
         }
         const expiredCreating =
@@ -401,7 +483,7 @@ export function createMemoryAgentStore(): AgentStore {
     async listDueInvoices(now, limit) {
       return memory.deliveries
         .filter((row) => {
-          if (row.status === "voided" && row.invoiceStatus !== "failed") {
+          if (!["create", "update", "void"].includes(row.invoiceDesired)) {
             return false;
           }
           if (row.invoiceStatus === "creating" && (!row.invoiceLockUntil || row.invoiceLockUntil <= now)) {
@@ -561,29 +643,20 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
     invoiceLockOwner: row.invoice_lock_owner ? String(row.invoice_lock_owner) : null,
     invoiceLockUntil: row.invoice_lock_until == null ? null : Number(row.invoice_lock_until),
     qboRealmId: row.qbo_realm_id ? String(row.qbo_realm_id) : null,
+    invoiceDesired: (row.invoice_desired as DeliveryRecord["invoiceDesired"]) || "create",
+    rowVersion: Number(row.row_version ?? 1),
   };
 }
 
+const d1SchemaReady = new WeakSet<D1Binding>();
+
 export function createD1AgentStore(db: D1Binding): AgentStore {
-  let schemaReady = false;
   const ensure = async () => {
-    if (schemaReady) {
+    if (d1SchemaReady.has(db)) {
       return;
     }
     await db.batch(AGENT_PORTAL_SCHEMA.map((sql) => db.prepare(sql)));
-    for (const sql of [
-      `ALTER TABLE deliveries ADD COLUMN invoice_lock_owner TEXT`,
-      `ALTER TABLE deliveries ADD COLUMN invoice_lock_until INTEGER`,
-      `ALTER TABLE deliveries ADD COLUMN qbo_realm_id TEXT`,
-      `ALTER TABLE qbo_oauth_states ADD COLUMN admin_session TEXT NOT NULL DEFAULT ''`,
-    ]) {
-      try {
-        await db.prepare(sql).run();
-      } catch {
-        /* column already exists */
-      }
-    }
-    schemaReady = true;
+    d1SchemaReady.add(db);
   };
 
   return {
@@ -788,8 +861,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
               adult_amount, juvenile_amount, total_amount, submit_nonce, invoice_request_id, invoice_status,
               invoice_id, invoice_doc_number, invoice_sync_token, invoice_email_status, invoice_balance,
               invoice_total, invoice_url, invoice_error, invoice_attempts, invoice_next_retry_at,
-              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id,
+              invoice_desired, row_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             delivery.id,
@@ -827,6 +901,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             delivery.invoiceLockOwner,
             delivery.invoiceLockUntil,
             delivery.qboRealmId,
+            delivery.invoiceDesired,
+            delivery.rowVersion,
           )
           .run();
         return "inserted";
@@ -872,7 +948,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             adult_amount=?, juvenile_amount=?, total_amount=?, invoice_status=?, invoice_id=?, invoice_doc_number=?,
             invoice_sync_token=?, invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?,
             invoice_error=?, invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?,
-            invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?
+            invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?, invoice_desired=?, row_version=?
            WHERE id=?`,
         )
         .bind(
@@ -902,9 +978,22 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoiceLockOwner,
           delivery.invoiceLockUntil,
           delivery.qboRealmId,
+          delivery.invoiceDesired,
+          delivery.rowVersion,
           delivery.id,
         )
         .run();
+    },
+    async markInvoiceManual(id, rowVersion, error) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `UPDATE deliveries SET invoice_desired = 'manual', invoice_status = 'manual', invoice_error = ?
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(error, id, rowVersion)
+        .run();
+      return (result.meta?.changes ?? 0) > 0;
     },
     async saveInvoiceResult(delivery, lockOwner) {
       await ensure();
@@ -913,8 +1002,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           `UPDATE deliveries SET invoice_status=?, invoice_id=?, invoice_doc_number=?, invoice_sync_token=?,
             invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?, invoice_error=?,
             invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?, qbo_realm_id=?,
-            invoice_lock_owner=NULL, invoice_lock_until=NULL
-           WHERE id=? AND invoice_lock_owner=?`,
+            invoice_desired=?, invoice_lock_owner=NULL, invoice_lock_until=NULL
+           WHERE id=? AND invoice_lock_owner=? AND row_version=?`,
         )
         .bind(
           delivery.invoiceStatus,
@@ -931,11 +1020,37 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoiceAlerted ? 1 : 0,
           delivery.qboCustomerId,
           delivery.qboRealmId,
+          delivery.invoiceDesired,
           delivery.id,
           lockOwner,
+          delivery.rowVersion,
         )
         .run();
       return (result.meta?.changes ?? 0) > 0;
+    },
+    async rememberInvoice(id, invoice) {
+      await ensure();
+      await db
+        .prepare(
+          `UPDATE deliveries SET invoice_id = ?, invoice_doc_number = ?, invoice_sync_token = ?, qbo_realm_id = ?,
+             invoice_status = CASE WHEN invoice_desired IN ('manual', 'none') THEN invoice_status ELSE 'pending' END,
+             invoice_next_retry_at = ?, invoice_lock_owner = NULL, invoice_lock_until = NULL
+           WHERE id = ?`,
+        )
+        .bind(invoice.invoiceId, invoice.docNumber, invoice.syncToken, invoice.realmId, Date.now(), id)
+        .run();
+    },
+    async releaseInvoiceLock(id, lockOwner) {
+      await ensure();
+      await db
+        .prepare(
+          `UPDATE deliveries SET invoice_lock_owner = NULL, invoice_lock_until = NULL,
+             invoice_status = CASE WHEN invoice_status = 'creating' THEN 'pending' ELSE invoice_status END,
+             invoice_next_retry_at = ?
+           WHERE id = ? AND invoice_lock_owner = ?`,
+        )
+        .bind(Date.now(), id, lockOwner)
+        .run();
     },
     async recordDelivery(delivery, reserved, override) {
       await ensure();
@@ -949,9 +1064,10 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
               adult_amount, juvenile_amount, total_amount, submit_nonce, invoice_request_id, invoice_status,
               invoice_id, invoice_doc_number, invoice_sync_token, invoice_email_status, invoice_balance,
               invoice_total, invoice_url, invoice_error, invoice_attempts, invoice_next_retry_at,
-              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id
+              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id,
+              invoice_desired, row_version
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE ? = 1 OR (
               SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
               WHERE engagement_id = ? AND status != 'voided'
@@ -993,6 +1109,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             delivery.invoiceLockOwner,
             delivery.invoiceLockUntil,
             delivery.qboRealmId,
+            delivery.invoiceDesired,
+            delivery.rowVersion,
             override ? 1 : 0,
             delivery.engagementId,
             delivery.adults + delivery.juveniles,
@@ -1018,40 +1136,71 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         return null;
       }
       const result = await db
-        .prepare(`UPDATE deliveries SET status = 'voided' WHERE id = ? AND status != 'voided'`)
-        .bind(id)
+        .prepare(
+          `UPDATE deliveries SET status = 'voided', row_version = row_version + 1,
+             invoice_desired = CASE WHEN invoice_desired = 'manual' THEN 'manual' ELSE 'void' END,
+             invoice_status = CASE WHEN invoice_desired = 'manual' THEN invoice_status ELSE 'pending' END,
+             invoice_next_retry_at = ?
+           WHERE id = ? AND status != 'voided' AND row_version = ?`,
+        )
+        .bind(Date.now(), id, previous.rowVersion)
         .run();
       return (result.meta?.changes ?? 0) > 0 ? previous : null;
     },
     async applyCorrection(next, reserved, override) {
       await ensure();
+      const result = await db
+        .prepare(
+          `UPDATE deliveries SET delivery_date = ?, adults = ?, juveniles = ?, status = 'corrected',
+             adult_amount = ?, juvenile_amount = ?, total_amount = ?, row_version = row_version + 1,
+             invoice_desired = CASE WHEN invoice_desired = 'manual' THEN 'manual' ELSE 'update' END,
+             invoice_status = CASE WHEN invoice_desired = 'manual' THEN invoice_status ELSE 'pending' END,
+             invoice_next_retry_at = ?
+           WHERE id = ? AND status != 'voided' AND row_version = ?
+             AND (? = 1 OR (
+               SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
+               WHERE engagement_id = ? AND status != 'voided' AND id != ?
+             ) + ? <= ?)`,
+        )
+        .bind(
+          next.deliveryDate,
+          next.adults,
+          next.juveniles,
+          next.adultAmount,
+          next.juvenileAmount,
+          next.totalAmount,
+          Date.now(),
+          next.id,
+          next.rowVersion,
+          override ? 1 : 0,
+          next.engagementId,
+          next.id,
+          next.adults + next.juveniles,
+          reserved,
+        )
+        .run();
+      if ((result.meta?.changes ?? 0) > 0) {
+        return "ok";
+      }
       const current = await this.getDelivery(next.id);
-      if (!current || current.status === "voided") {
+      if (!current || current.status === "voided" || current.rowVersion !== next.rowVersion) {
         return "missing";
       }
-      const sum = await db
-        .prepare(
-          `SELECT COALESCE(SUM(adults + juveniles), 0) AS total FROM deliveries WHERE engagement_id = ? AND status != 'voided' AND id != ?`,
-        )
-        .bind(next.engagementId, next.id)
-        .first<{ total: number }>();
-      if (!override && Number(sum?.total ?? 0) + next.adults + next.juveniles > reserved) {
-        return "capacity";
-      }
-      await this.saveDelivery(next);
-      return "ok";
+      return "capacity";
     },
     async claimInvoiceWork(id, now, owner, ttlMs) {
       await ensure();
       const result = await db
         .prepare(
           `UPDATE deliveries SET invoice_status = 'creating', invoice_lock_owner = ?, invoice_lock_until = ?
-           WHERE id = ? AND status != 'voided' AND (
+           WHERE id = ? AND invoice_desired IN ('create', 'update', 'void')
+             AND (invoice_lock_until IS NULL OR invoice_lock_until <= ?)
+             AND (
              (invoice_status IN ('pending', 'failed') AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?))
              OR (invoice_status = 'creating' AND (invoice_lock_until IS NULL OR invoice_lock_until <= ?))
            )`,
         )
-        .bind(owner, now + ttlMs, id, now, now)
+        .bind(owner, now + ttlMs, id, now, now, now)
         .run();
       if ((result.meta?.changes ?? 0) === 0) {
         return null;
@@ -1062,7 +1211,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       await ensure();
       const { results } = await db
         .prepare(
-          `SELECT * FROM deliveries WHERE (status != 'voided' OR invoice_status = 'failed') AND (
+          `SELECT * FROM deliveries WHERE invoice_desired IN ('create', 'update', 'void') AND (
              (invoice_status IN ('pending', 'failed') AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?))
              OR (invoice_status = 'creating' AND (invoice_lock_until IS NULL OR invoice_lock_until <= ?))
            )

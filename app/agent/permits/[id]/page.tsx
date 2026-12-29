@@ -16,14 +16,11 @@ export const metadata: Metadata = {
 
 export default async function AgentPermitPage({
   params,
-  searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ saved?: string }>;
 }) {
   const session = await requireAgent();
   const { id } = await params;
-  const { saved } = await searchParams;
   let permit;
   try {
     permit = await requireAgentPermit(session.email, id);
@@ -52,14 +49,8 @@ export default async function AgentPermitPage({
           {engagement.reference}. Record adults and juveniles accepted at the site. You cannot edit
           a delivery after you submit it.
         </p>
-        {saved === "1" ? (
-          <p className="mt-4 rounded-[12px] border border-line bg-cream px-4 py-3 text-sm">
-            Delivery saved. Canaan Preserve will invoice the buyer.
-          </p>
-        ) : null}
         <div className="mt-8">
           <AgentDeliveryForm
-            key={saved === "1" ? `saved-${deliveries.length}` : "new"}
             permitId={permit.id}
             open={engagement.status === "executed" && !engagement.archivedAt}
           />
@@ -73,6 +64,7 @@ export default async function AgentPermitPage({
                   {row.deliveryDate}: {row.adults} adult{row.adults === 1 ? "" : "s"}, {row.juveniles}{" "}
                   juvenile{row.juveniles === 1 ? "" : "s"}
                   {row.status !== "submitted" ? ` · ${row.status}` : ""}
+                  {row.note ? ` · ${row.note}` : ""}
                 </li>
               ))}
             </ul>

@@ -190,6 +190,7 @@ describe.each(stores)("QC fixes on %s store", (_name, makeStore) => {
     await store.saveDelivery({
       ...(await store.getDelivery(delivery.id))!,
       invoiceStatus: "pending",
+      invoiceDesired: "create",
       invoiceId: null,
       invoiceNextRetryAt: Date.now(),
     });
@@ -230,7 +231,9 @@ describe.each(stores)("QC fixes on %s store", (_name, makeStore) => {
     await store.saveDelivery({
       ...current,
       invoiceStatus: "creating",
+      invoiceDesired: "create",
       invoiceId: null,
+      invoiceLockUntil: Date.now() - 1,
       invoiceNextRetryAt: Date.now() - 1,
     });
     const due = await store.listDueInvoices(Date.now(), 10);
@@ -621,7 +624,7 @@ describe("QC source and access checks", () => {
     const panel = readFileSync("components/admin-permit-panel.tsx", "utf8");
     const actions = readFileSync("app/actions/qbo-admin.ts", "utf8");
     const form = readFileSync("components/agent-delivery-form.tsx", "utf8");
-    expect(page).toContain("qboSetupEnabled()");
+    expect(page.indexOf("qboSetupEnabled()")).toBeLessThan(page.indexOf("requireAdmin()"));
     expect(page).toContain("notFound()");
     expect(panel).toContain("Delivery date");
     expect(panel).toContain("Adults accepted");

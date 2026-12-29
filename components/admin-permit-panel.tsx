@@ -1,4 +1,5 @@
 import {
+  confirmQboCustomer,
   addEngagementPermit,
   correctAdminDelivery,
   inviteEngagementPermit,
@@ -59,7 +60,7 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
             </p>
             <p className="text-muted">
               {permit.status}
-              {permit.invitedAt ? ` · invited ${new Date(permit.invitedAt).toLocaleString("en-US")}` : ""}
+              {permit.invitedAt ? ` · invited ${formatEastern(permit.invitedAt)}` : ""}
             </p>
             {permit.status === "active" ? (
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -102,6 +103,20 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
         </label>
         <button className="btn-secondary" type="submit">
           Save overrides
+        </button>
+      </AdminPortalForm>
+
+      <AdminPortalForm action={confirmQboCustomer.bind(null, engagement.id)} className="mt-6 space-y-3 border-t border-line pt-5">
+        <p className="text-sm font-medium text-ink">QuickBooks customer</p>
+        <p className="text-sm text-muted">
+          If a name match is not certain, enter the QuickBooks customer id, or type new to create one.
+        </p>
+        <label className="block" htmlFor="customerChoice">
+          <span className="type-label">Customer id or new</span>
+          <input id="customerChoice" className="field-control" name="customerChoice" />
+        </label>
+        <button className="btn-secondary" type="submit">
+          Save customer choice
         </button>
       </AdminPortalForm>
 

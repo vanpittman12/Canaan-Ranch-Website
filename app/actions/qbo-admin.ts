@@ -154,21 +154,6 @@ export async function retryAdminInvoice(deliveryId: string, engagementId: string
   await requireAdmin();
   requirePortal();
   const store = await getAgentStore();
-  const delivery = await store.getDelivery(deliveryId);
-  if (
-    delivery &&
-    (delivery.invoiceStatus === "failed" ||
-      delivery.invoiceStatus === "pending" ||
-      delivery.invoiceStatus === "creating")
-  ) {
-    await store.saveDelivery({
-      ...delivery,
-      invoiceStatus: "pending",
-      invoiceNextRetryAt: Date.now(),
-      invoiceLockOwner: null,
-      invoiceLockUntil: null,
-    });
-  }
   await createInvoiceForDelivery(deliveryId, { store, notify: true });
   revalidatePath(`/admin/engagements/${engagementId}`);
 }
@@ -224,6 +209,45 @@ export async function chooseIncomeItem(
   }
   revalidatePath("/admin/quickbooks");
   redirect("/admin/quickbooks");
+}
+
+export async function confirmQboCustomer(
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requirePortal();
+    const store = await getAgentStore();
+    const connection = await store.getQboConnection();
+    if (!connection || connection.status !== "connected") {
+      return { error: "Connect QuickBooks first." };
+    }
+    const choice = String(formData.get("customerChoice") ?? "").trim();
+    if (!choice) {
+      return { error: "Enter a QuickBooks customer id, or type new to create one." };
+    }
+    if (choice.toLowerCase() !== "new") {
+      await store.saveCustomer({
+        engagementId,
+        realmId: connection.realmId,
+        customerId: choice,
+        displayName: choice,
+      });
+    } else {
+      await store.saveCustomer({
+        engagementId,
+        realmId: connection.realmId,
+        customerId: "",
+        displayName: "__create_new__",
+      });
+    }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to save the customer choice." };
+  }
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  redirect(`/admin/engagements/${engagementId}`);
 }
 
 export async function retryFailedInvoices() {

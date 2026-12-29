@@ -352,6 +352,8 @@ export async function submitDelivery(input: {
     invoiceLockOwner: null,
     invoiceLockUntil: null,
     qboRealmId: null,
+    invoiceDesired: "create",
+    rowVersion: 1,
     invoiceRequestId: crypto.randomUUID().replace(/-/g, "").slice(0, 50),
     invoiceStatus: "pending",
     invoiceId: null,
@@ -481,7 +483,7 @@ async function matchOrCreateCustomer(
   http: QboHttp,
 ) {
   const mapped = await store.getCustomer(engagement.id, connection.realmId);
-  if (mapped && mapped.realmId === connection.realmId) {
+  if (mapped && mapped.realmId === connection.realmId && mapped.customerId) {
     return mapped.customerId;
   }
   const displayName = sanitizeCustomerDisplayName(
@@ -500,8 +502,10 @@ async function matchOrCreateCustomer(
   if (found) {
     const foundEmail = found.PrimaryEmailAddr?.Address?.trim().toLowerCase() ?? "";
     const buyerEmail = engagement.intake.buyerEmail.trim().toLowerCase();
-    if (foundEmail && buyerEmail && foundEmail !== buyerEmail) {
-      throw new Error("A QuickBooks customer with this name belongs to a different buyer.");
+    if (!foundEmail || !buyerEmail || foundEmail !== buyerEmail) {
+      throw new AgentError(
+        "QuickBooks customer match is not certain. Choose the customer or confirm creating a new one in admin.",
+      );
     }
     await store.saveCustomer({
       engagementId: engagement.id,
@@ -528,23 +532,9 @@ async function matchOrCreateCustomer(
     });
     return created.Id;
   } catch {
-    const again = await qboQuery<{ QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string }> } }>(
-      connection,
-      accessToken,
-      `SELECT * FROM Customer WHERE DisplayName = '${escapeQboQueryValue(displayName)}'`,
-      http,
+    throw new AgentError(
+      "QuickBooks customer match is not certain. Choose the customer or confirm creating a new one in admin.",
     );
-    const retry = again.QueryResponse?.Customer?.[0];
-    if (!retry) {
-      throw new Error("Unable to match or create the QuickBooks customer.");
-    }
-    await store.saveCustomer({
-      engagementId: engagement.id,
-      realmId: connection.realmId,
-      customerId: retry.Id,
-      displayName: retry.DisplayName,
-    });
-    return retry.Id;
   }
 }
 
@@ -612,7 +602,7 @@ async function findInvoiceByDocNumber(
 export async function createInvoiceForDelivery(
   deliveryId: string,
   options?: { store?: AgentStore; http?: QboHttp; notify?: boolean; force?: boolean },
-) {
+): Promise<DeliveryRecord | null> {
   if (!agentPortalEnabled()) {
     return null;
   }
@@ -624,8 +614,15 @@ export async function createInvoiceForDelivery(
     return db.getDelivery(deliveryId);
   }
   const delivery = claimed;
+  if (delivery.invoiceDesired === "void" || delivery.status === "voided") {
+    return settleVoidInvoice(delivery, lockOwner, { store: db, http });
+  }
+  if (delivery.invoiceDesired === "update") {
+    return settleUpdatedInvoice(delivery, lockOwner, { store: db, http });
+  }
   const engagement = await getEngagement(delivery.engagementId);
   if (!engagement) {
+    await db.releaseInvoiceLock(delivery.id, lockOwner);
     return delivery;
   }
   try {
@@ -671,8 +668,26 @@ export async function createInvoiceForDelivery(
       qboCustomerId: customerId,
       qboRealmId: connection.realmId,
     };
+    const latest = await db.getDelivery(delivery.id);
+    if (!latest || latest.rowVersion !== delivery.rowVersion || latest.status === "voided" || latest.invoiceDesired !== "create") {
+      await db.rememberInvoice(delivery.id, {
+        invoiceId: invoice.Id,
+        docNumber: invoice.DocNumber ?? docNumber,
+        syncToken: invoice.SyncToken,
+        realmId: connection.realmId,
+      });
+      return settleInvoice(delivery.id, { store: db, http, notify: options?.notify });
+    }
+    next.invoiceDesired = "none";
+    next.rowVersion = latest.rowVersion;
     const saved = await db.saveInvoiceResult(next, lockOwner);
     if (!saved) {
+      await db.rememberInvoice(delivery.id, {
+        invoiceId: invoice.Id,
+        docNumber: invoice.DocNumber ?? docNumber,
+        syncToken: invoice.SyncToken,
+        realmId: connection.realmId,
+      });
       return db.getDelivery(delivery.id);
     }
     await db.clearAlert(`invoice-${delivery.id}`);
@@ -699,14 +714,188 @@ export async function createInvoiceForDelivery(
       invoiceAttempts: attempts,
       invoiceNextRetryAt: Date.now() + backoffMs(attempts),
     };
-    await db.saveInvoiceResult(failed, lockOwner);
+    const saved = await db.saveInvoiceResult(failed, lockOwner);
+    if (!saved) {
+      await db.releaseInvoiceLock(delivery.id, lockOwner);
+      return db.getDelivery(delivery.id);
+    }
     if (await db.claimAlert(`invoice-${delivery.id}`, new Date().toISOString())) {
       await notifyVanProblem(
         `Invoice creation failed — ${engagement.reference}`,
         `Delivery ${delivery.id} was saved, but the QuickBooks invoice was not created: ${message.slice(0, 200)}`,
       );
-      failed.invoiceAlerted = true;
-      await db.saveDelivery(failed);
+    }
+    return (await db.getDelivery(delivery.id)) ?? failed;
+  }
+}
+
+async function settleInvoice(
+  deliveryId: string,
+  options?: { store?: AgentStore; http?: QboHttp; notify?: boolean },
+): Promise<DeliveryRecord | null> {
+  return createInvoiceForDelivery(deliveryId, options);
+}
+
+async function finishInvoiceWork(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  patch: Partial<DeliveryRecord>,
+) {
+  const saved = await db.saveInvoiceResult({ ...delivery, ...patch }, lockOwner);
+  if (!saved) {
+    await db.releaseInvoiceLock(delivery.id, lockOwner);
+  }
+  return db.getDelivery(delivery.id);
+}
+
+async function settleVoidInvoice(
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  options: { store: AgentStore; http?: QboHttp },
+): Promise<DeliveryRecord | null> {
+  const db = options.store;
+  const http = options.http ?? defaultQboHttp();
+  const engagement = await getEngagement(delivery.engagementId);
+  try {
+    const { connection, accessToken } = await ensureAccessToken(db, http);
+    const docNumber = invoiceDocNumber(delivery);
+    const invoice = delivery.invoiceId
+      ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+      : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (!invoice) {
+      return finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "none",
+        invoiceStatus: "voided",
+        invoiceError: null,
+      });
+    }
+    if (invoiceIsLiveLocked(invoice)) {
+      return finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "manual",
+        invoiceStatus: "manual",
+        invoiceId: invoice.Id,
+        invoiceError: "This invoice was already sent or paid. Void it in QuickBooks.",
+      });
+    }
+    const voided = await qboVoidInvoice(
+      connection,
+      accessToken,
+      { Id: invoice.Id, SyncToken: invoice.SyncToken },
+      `void${delivery.id.replace(/-/g, "").slice(0, 40)}`,
+      http,
+    );
+    return finishInvoiceWork(db, delivery, lockOwner, {
+      invoiceDesired: "none",
+      invoiceStatus: "voided",
+      invoiceId: voided.Id,
+      invoiceSyncToken: voided.SyncToken,
+      invoiceError: null,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to void QuickBooks invoice.";
+    const failed = await finishInvoiceWork(db, delivery, lockOwner, {
+      invoiceStatus: "failed",
+      invoiceError: message.slice(0, 300),
+      invoiceNextRetryAt: Date.now() + backoffMs(1),
+    });
+    if (engagement && (await db.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString()))) {
+      await notifyVanProblem(
+        `Invoice void failed — ${engagement.reference}`,
+        `Delivery ${delivery.id} was voided, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
+      );
+    }
+    return failed;
+  }
+}
+
+async function settleUpdatedInvoice(
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  options: { store: AgentStore; http?: QboHttp },
+): Promise<DeliveryRecord | null> {
+  const db = options.store;
+  const http = options.http ?? defaultQboHttp();
+  const engagement = await getEngagement(delivery.engagementId);
+  if (!engagement) {
+    await db.releaseInvoiceLock(delivery.id, lockOwner);
+    return delivery;
+  }
+  try {
+    const { connection, accessToken } = await ensureAccessToken(db, http);
+    if (!connection.incomeItemId) {
+      throw new Error("Choose a QuickBooks income item before invoices can be created.");
+    }
+    const customerId =
+      delivery.qboCustomerId && delivery.qboRealmId === connection.realmId
+        ? delivery.qboCustomerId
+        : await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
+    const docNumber = invoiceDocNumber(delivery);
+    let invoice = delivery.invoiceId
+      ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+      : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (!invoice) {
+      invoice = await qboCreateInvoice(
+        connection,
+        accessToken,
+        invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
+        delivery.invoiceRequestId,
+        http,
+      );
+    } else if (invoiceIsLiveLocked(invoice)) {
+      return finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "manual",
+        invoiceStatus: "manual",
+        invoiceError: "This invoice was already sent or paid. Update it in QuickBooks.",
+      });
+    } else {
+      invoice = await qboUpdateInvoice(
+        connection,
+        accessToken,
+        {
+          ...invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
+          Id: invoice.Id,
+          SyncToken: invoice.SyncToken,
+          sparse: true,
+        },
+        `upd${delivery.id.replace(/-/g, "").slice(0, 40)}${delivery.rowVersion}`.slice(0, 50),
+        http,
+      );
+    }
+    const latest = await db.getDelivery(delivery.id);
+    if (!latest || latest.rowVersion !== delivery.rowVersion || latest.status === "voided") {
+      await db.rememberInvoice(delivery.id, {
+        invoiceId: invoice.Id,
+        docNumber: invoice.DocNumber ?? docNumber,
+        syncToken: invoice.SyncToken,
+        realmId: connection.realmId,
+      });
+      return settleInvoice(delivery.id, { store: db, http, notify: false });
+    }
+    return finishInvoiceWork(db, delivery, lockOwner, {
+      invoiceDesired: "none",
+      invoiceStatus: "created",
+      invoiceId: invoice.Id,
+      invoiceDocNumber: invoice.DocNumber ?? docNumber,
+      invoiceSyncToken: invoice.SyncToken,
+      invoiceTotal: invoice.TotalAmt ?? delivery.totalAmount,
+      invoiceBalance: invoice.Balance ?? delivery.totalAmount,
+      qboCustomerId: customerId,
+      qboRealmId: connection.realmId,
+      invoiceError: null,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to update QuickBooks.";
+    const failed = await finishInvoiceWork(db, delivery, lockOwner, {
+      invoiceStatus: "failed",
+      invoiceError: message.slice(0, 300),
+      invoiceNextRetryAt: Date.now() + backoffMs(1),
+    });
+    if (await db.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
+      await notifyVanProblem(
+        `Invoice update failed — ${engagement.reference}`,
+        `Delivery ${delivery.id} was corrected, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
+      );
     }
     return failed;
   }
@@ -719,16 +908,7 @@ export async function retryDueInvoices(store?: AgentStore, http?: QboHttp) {
   const db = store ?? (await getAgentStore());
   const due = await db.listDueInvoices(Date.now(), 10);
   for (const row of due) {
-    if (row.status === "voided") {
-      await syncInvoiceAfterChange(row, (await getEngagement(row.engagementId))!, db, http ?? defaultQboHttp(), "void", false);
-    } else if (row.status === "corrected" && row.invoiceId) {
-      const engagement = await getEngagement(row.engagementId);
-      if (engagement) {
-        await syncInvoiceAfterChange(row, engagement, db, http ?? defaultQboHttp(), "update", false);
-      }
-    } else {
-      await createInvoiceForDelivery(row.id, { store: db, http, notify: true });
-    }
+    await settleInvoice(row.id, { store: db, http, notify: true });
   }
   const connection = await db.getQboConnection();
   if (connection?.status === "expired" || connection?.status === "revoked") {
@@ -811,14 +991,22 @@ export async function correctDelivery(input: {
     beforeJson: JSON.stringify(delivery),
     afterJson: JSON.stringify(next),
   });
-  await syncInvoiceAfterChange(
-    next,
-    engagement,
-    db,
-    input.http ?? defaultQboHttp(),
-    "update",
-    input.invoiceAlreadySent,
-  );
+  if (input.invoiceAlreadySent) {
+    const current = await db.getDelivery(delivery.id);
+    if (current) {
+      await db.markInvoiceManual(
+        current.id,
+        current.rowVersion,
+        "Van marked this invoice as already sent. Handle the correction in QuickBooks. The existing invoice was left unchanged.",
+      );
+    }
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} was corrected after the invoice was marked sent. Update it in QuickBooks.`,
+    );
+  } else {
+    await settleInvoice(delivery.id, { store: db, http: input.http, notify: false });
+  }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
 
@@ -844,7 +1032,7 @@ export async function voidDelivery(input: {
   if (!delivery) {
     throw new AgentError("Delivery not found.");
   }
-  const next: DeliveryRecord = { ...delivery, status: "voided" };
+  const next: DeliveryRecord = { ...delivery, status: "voided", invoiceDesired: "void" };
   await db.addAudit({
     id: crypto.randomUUID(),
     deliveryId: delivery.id,
@@ -856,161 +1044,27 @@ export async function voidDelivery(input: {
     afterJson: JSON.stringify(next),
   });
   const engagement = await getEngagement(delivery.engagementId);
-  if (engagement) {
-    await syncInvoiceAfterChange(
-      next,
-      engagement,
-      db,
-      input.http ?? defaultQboHttp(),
-      "void",
-      input.invoiceAlreadySent,
-    );
+  if (input.invoiceAlreadySent) {
+    const current = await db.getDelivery(delivery.id);
+    if (current) {
+      await db.markInvoiceManual(
+        current.id,
+        current.rowVersion,
+        "Van marked this invoice as already sent. Handle the void in QuickBooks. The existing invoice was left unchanged.",
+      );
+    }
+    if (engagement) {
+      await notifyVanProblem(
+        `Handle invoice in QuickBooks — ${engagement.reference}`,
+        `Delivery ${delivery.id} was voided after the invoice was marked sent. Void it in QuickBooks.`,
+      );
+    }
+  } else {
+    await settleInvoice(delivery.id, { store: db, http: input.http, notify: false });
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
 
-async function syncInvoiceAfterChange(
-  delivery: DeliveryRecord,
-  engagement: Engagement,
-  store: AgentStore,
-  http: QboHttp,
-  mode: "update" | "void",
-  invoiceAlreadySent = false,
-) {
-  if (!agentPortalEnabled()) {
-    return;
-  }
-  if (invoiceAlreadySent) {
-    await store.saveDelivery({
-      ...delivery,
-      invoiceStatus: "manual",
-      invoiceError:
-        "Van marked this invoice as already sent. Handle the correction or void in QuickBooks. The existing invoice was left unchanged.",
-    });
-    await notifyVanProblem(
-      `Handle invoice in QuickBooks — ${engagement.reference}`,
-      `Delivery ${delivery.id} was changed after the invoice was marked sent. Update or void it in QuickBooks.`,
-    );
-    return;
-  }
-  if (!delivery.invoiceId) {
-    try {
-      const { connection, accessToken } = await ensureAccessToken(store, http);
-      if (delivery.qboRealmId && delivery.qboRealmId !== connection.realmId) {
-        throw new Error("Stored invoice belongs to a different QuickBooks company.");
-      }
-      const found = await findInvoiceByDocNumber(connection, accessToken, invoiceDocNumber(delivery), http);
-      if (found) {
-        delivery = { ...delivery, invoiceId: found.Id, invoiceSyncToken: found.SyncToken };
-        await store.saveDelivery(delivery);
-      } else if (mode === "void") {
-        await store.saveDelivery({ ...delivery, invoiceStatus: "voided" });
-        return;
-      } else {
-        await store.saveDelivery({ ...delivery, invoiceStatus: "pending", invoiceNextRetryAt: Date.now() });
-        await createInvoiceForDelivery(delivery.id, { store, http, notify: false });
-        return;
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unable to check QuickBooks.";
-      await store.saveDelivery({
-        ...delivery,
-        invoiceStatus: "failed",
-        invoiceError: message.slice(0, 300),
-        invoiceNextRetryAt: Date.now() + backoffMs(1),
-      });
-      if (await store.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
-        await notifyVanProblem(
-          `Invoice update failed — ${engagement.reference}`,
-          `Delivery ${delivery.id} was changed, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
-        );
-      }
-      return;
-    }
-  }
-  try {
-    const { connection, accessToken } = await ensureAccessToken(store, http);
-    if (delivery.qboRealmId && delivery.qboRealmId !== connection.realmId) {
-      throw new Error("Stored invoice belongs to a different QuickBooks company.");
-    }
-    const invoice = await qboReadInvoice(connection, accessToken, delivery.invoiceId!, http);
-    if (invoiceIsLiveLocked(invoice)) {
-      await store.saveDelivery({
-        ...delivery,
-        invoiceStatus: "manual",
-        invoiceEmailStatus: invoice.EmailStatus ?? delivery.invoiceEmailStatus,
-        invoiceBalance: invoice.Balance ?? delivery.invoiceBalance,
-        invoiceTotal: invoice.TotalAmt ?? delivery.invoiceTotal,
-        invoiceSyncToken: invoice.SyncToken,
-        invoiceError:
-          "This invoice was already sent or paid. Handle the correction or void in QuickBooks. The existing invoice was left unchanged.",
-      });
-      await notifyVanProblem(
-        `Handle invoice in QuickBooks — ${engagement.reference}`,
-        `Delivery ${delivery.id} was changed, but invoice ${delivery.invoiceDocNumber ?? delivery.invoiceId} was already sent or paid. Update or void it in QuickBooks.`,
-      );
-      return;
-    }
-    if (mode === "void") {
-      const voided = await qboVoidInvoice(
-        connection,
-        accessToken,
-        { Id: invoice.Id, SyncToken: invoice.SyncToken },
-        `void${delivery.id.replace(/-/g, "").slice(0, 40)}`,
-        http,
-      );
-      await store.saveDelivery({
-        ...delivery,
-        invoiceStatus: "voided",
-        invoiceError: null,
-        invoiceSyncToken: voided.SyncToken,
-      });
-      return;
-    }
-    if (!connection.incomeItemId || !delivery.qboCustomerId) {
-      throw new Error("QuickBooks item or customer is missing.");
-    }
-    const updated = await qboUpdateInvoice(
-      connection,
-      accessToken,
-      {
-        ...invoicePayload(
-          delivery,
-          engagement,
-          delivery.qboCustomerId,
-          connection.incomeItemId,
-          connection.incomeItemName,
-        ),
-        Id: invoice.Id,
-        SyncToken: invoice.SyncToken,
-        sparse: true,
-      },
-      `upd${delivery.id.replace(/-/g, "").slice(0, 40)}${Date.now()}`.slice(0, 50),
-      http,
-    );
-    await store.saveDelivery({
-      ...delivery,
-      invoiceStatus: "created",
-      invoiceSyncToken: updated.SyncToken,
-      invoiceDocNumber: updated.DocNumber ?? delivery.invoiceDocNumber,
-      invoiceError: null,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to update QuickBooks.";
-    await store.saveDelivery({
-      ...delivery,
-      invoiceStatus: "failed",
-      invoiceError: `${message} Handle this invoice in QuickBooks if needed.`,
-      invoiceNextRetryAt: Date.now() + backoffMs(1),
-    });
-    if (await store.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
-      await notifyVanProblem(
-        `Invoice update failed — ${engagement.reference}`,
-        `Delivery ${delivery.id} was changed, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
-      );
-    }
-  }
-}
 
 export async function startQboConnect(store?: AgentStore, adminSession = "") {
   if (!qboSetupEnabled()) {

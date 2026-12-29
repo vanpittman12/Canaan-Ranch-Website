@@ -77,7 +77,9 @@ export const AGENT_PORTAL_SCHEMA = [
     qbo_customer_id TEXT,
     invoice_lock_owner TEXT,
     invoice_lock_until INTEGER,
-    qbo_realm_id TEXT
+    qbo_realm_id TEXT,
+    invoice_desired TEXT NOT NULL DEFAULT 'create',
+    row_version INTEGER NOT NULL DEFAULT 1
   )`,
   `CREATE INDEX IF NOT EXISTS deliveries_engagement ON deliveries(engagement_id)`,
   `CREATE INDEX IF NOT EXISTS deliveries_permit ON deliveries(permit_id)`,

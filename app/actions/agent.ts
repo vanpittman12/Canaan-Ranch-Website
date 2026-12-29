@@ -1,5 +1,6 @@
 "use server";
 
+import { after } from "next/server";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -23,7 +24,11 @@ import {
   recordRateLimitHit,
 } from "@/lib/security-state";
 
-export type AgentActionState = { error?: string; message?: string };
+export type AgentActionState = {
+  error?: string;
+  message?: string;
+  saved?: { id: string; deliveryDate: string; adults: number; juveniles: number };
+};
 
 function requirePortal() {
   if (!agentPortalEnabled()) {
@@ -59,7 +64,9 @@ export async function requestAgentLink(
   await recordRateLimitHit(emailKey, AGENT_LINK_RULE);
   const result = await requestAgentSignInLink(email, undefined, { send: false });
   if (result.token) {
-    void notifyAgentSignInLink(email.trim().toLowerCase(), result.token);
+    const to = email.trim().toLowerCase();
+    const token = result.token;
+    after(() => notifyAgentSignInLink(to, token));
   }
   const state: AgentActionState = { message: result.message };
   if (result.token && canShowAgentDevLink()) {
@@ -98,7 +105,7 @@ export async function submitAgentDelivery(
 ): Promise<AgentActionState> {
   const session = await requireAgent();
   try {
-    await submitDelivery({
+    const delivery = await submitDelivery({
       email: session.email,
       permitId,
       deliveryDate: String(formData.get("deliveryDate") ?? ""),
@@ -107,10 +114,17 @@ export async function submitAgentDelivery(
       note: String(formData.get("note") ?? ""),
       submitNonce: String(formData.get("submitNonce") ?? ""),
     });
+    revalidatePath("/agent/permits");
+    revalidatePath(`/agent/permits/${permitId}`);
+    return {
+      saved: {
+        id: delivery.id,
+        deliveryDate: delivery.deliveryDate,
+        adults: delivery.adults,
+        juveniles: delivery.juveniles,
+      },
+    };
   } catch (error) {
     return { error: error instanceof AgentError ? error.message : "Unable to save the delivery." };
   }
-  revalidatePath("/agent/permits");
-  revalidatePath(`/agent/permits/${permitId}`);
-  redirect(`/agent/permits/${permitId}?saved=1`);
 }

@@ -57,6 +57,8 @@ export type DeliveryRecord = {
   invoiceLockOwner: string | null;
   invoiceLockUntil: number | null;
   qboRealmId: string | null;
+  invoiceDesired: "create" | "update" | "void" | "none" | "manual";
+  rowVersion: number;
 };
 
 export type DeliveryAuditRecord = {

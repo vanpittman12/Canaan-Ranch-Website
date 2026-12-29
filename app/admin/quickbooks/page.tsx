@@ -21,10 +21,10 @@ export const metadata: Metadata = {
 };
 
 export default async function AdminQuickBooksPage() {
-  await requireAdmin();
   if (!qboSetupEnabled()) {
     notFound();
   }
+  await requireAdmin();
   const store = await getAgentStore();
   const connection = await store.getQboConnection();
   let items: Array<{ Id: string; Name: string }> = [];
