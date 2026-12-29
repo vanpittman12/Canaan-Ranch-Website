@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
   invoice_pending_request_id TEXT,
   invoice_pending_body TEXT,
   invoice_pending_sync_token TEXT,
-  invoice_pending_kind TEXT
+  invoice_pending_kind TEXT,
+  invoice_pending_realm_id TEXT,
+  invoice_create_sent_at INTEGER,
+  invoice_create_unknown INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS deliveries_engagement ON deliveries(engagement_id);

@@ -86,6 +86,9 @@ export type AgentStore = {
       body: string;
       syncToken: string | null;
       kind: "create" | "update" | "void";
+      realmId?: string | null;
+      sentAt?: number | null;
+      unknown?: boolean;
     },
   ): Promise<void>;
   claimInvoiceWork(id: string, now: number, owner: string, ttlMs: number): Promise<DeliveryRecord | null>;
@@ -536,6 +539,15 @@ export function createMemoryAgentStore(): AgentStore {
         row.invoicePendingBody = pending.body;
         row.invoicePendingSyncToken = pending.syncToken;
         row.invoicePendingKind = pending.kind;
+        if (pending.realmId !== undefined) {
+          row.invoicePendingRealmId = pending.realmId;
+        }
+        if (pending.sentAt !== undefined && row.invoiceCreateSentAt == null) {
+          row.invoiceCreateSentAt = pending.sentAt;
+        }
+        if (pending.unknown !== undefined) {
+          row.invoiceCreateUnknown = pending.unknown;
+        }
         await saveMemoryToDisk();
       });
     },
@@ -767,6 +779,9 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
     invoicePendingBody: row.invoice_pending_body ? String(row.invoice_pending_body) : null,
     invoicePendingSyncToken: row.invoice_pending_sync_token ? String(row.invoice_pending_sync_token) : null,
     invoicePendingKind: (row.invoice_pending_kind as DeliveryRecord["invoicePendingKind"]) || null,
+    invoicePendingRealmId: row.invoice_pending_realm_id ? String(row.invoice_pending_realm_id) : null,
+    invoiceCreateSentAt: row.invoice_create_sent_at == null ? null : Number(row.invoice_create_sent_at),
+    invoiceCreateUnknown: asBool(row.invoice_create_unknown),
   };
 }
 
@@ -783,6 +798,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       "invoice_pending_body TEXT",
       "invoice_pending_sync_token TEXT",
       "invoice_pending_kind TEXT",
+      "invoice_pending_realm_id TEXT",
+      "invoice_create_sent_at INTEGER",
+      "invoice_create_unknown INTEGER NOT NULL DEFAULT 0",
     ]) {
       try {
         await db.prepare(`ALTER TABLE deliveries ADD COLUMN ${column}`).run();
@@ -1159,7 +1177,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             adult_amount=?, juvenile_amount=?, total_amount=?, invoice_status=?, invoice_id=?, invoice_doc_number=?,
             invoice_sync_token=?, invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?,
             invoice_error=?, invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?,
-            invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?, invoice_desired=?, row_version=?
+            invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?, invoice_desired=?, row_version=?,
+            invoice_pending_realm_id=?, invoice_create_sent_at=?, invoice_create_unknown=?
            WHERE id=?`,
         )
         .bind(
@@ -1191,6 +1210,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.qboRealmId,
           delivery.invoiceDesired,
           delivery.rowVersion,
+          delivery.invoicePendingRealmId,
+          delivery.invoiceCreateSentAt,
+          delivery.invoiceCreateUnknown ? 1 : 0,
           delivery.id,
         )
         .run();
@@ -1214,7 +1236,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?, invoice_error=?,
             invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?, qbo_realm_id=?,
             invoice_desired=?, invoice_pending_request_id=?, invoice_pending_body=?, invoice_pending_sync_token=?,
-            invoice_pending_kind=?, invoice_lock_owner=NULL, invoice_lock_until=NULL
+            invoice_pending_kind=?, invoice_pending_realm_id=?, invoice_create_sent_at=?, invoice_create_unknown=?,
+            invoice_lock_owner=NULL, invoice_lock_until=NULL
            WHERE id=? AND invoice_lock_owner=? AND row_version=?`,
         )
         .bind(
@@ -1237,6 +1260,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoicePendingBody,
           delivery.invoicePendingSyncToken,
           delivery.invoicePendingKind,
+          delivery.invoicePendingRealmId,
+          delivery.invoiceCreateSentAt,
+          delivery.invoiceCreateUnknown ? 1 : 0,
           delivery.id,
           lockOwner,
           delivery.rowVersion,
@@ -1249,9 +1275,22 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       await db
         .prepare(
           `UPDATE deliveries SET invoice_pending_request_id=?, invoice_pending_body=?,
-             invoice_pending_sync_token=?, invoice_pending_kind=? WHERE id=?`,
+             invoice_pending_sync_token=?, invoice_pending_kind=?,
+             invoice_pending_realm_id=COALESCE(?, invoice_pending_realm_id),
+             invoice_create_sent_at=COALESCE(invoice_create_sent_at, ?),
+             invoice_create_unknown=COALESCE(?, invoice_create_unknown)
+           WHERE id=?`,
         )
-        .bind(pending.requestId, pending.body, pending.syncToken, pending.kind, id)
+        .bind(
+          pending.requestId,
+          pending.body,
+          pending.syncToken,
+          pending.kind,
+          pending.realmId ?? null,
+          pending.sentAt ?? null,
+          pending.unknown == null ? null : pending.unknown ? 1 : 0,
+          id,
+        )
         .run();
     },
     async rememberInvoice(id, invoice) {

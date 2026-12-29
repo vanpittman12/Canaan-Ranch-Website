@@ -18,6 +18,7 @@ export function AdminPortalForm({
   return (
     <form action={formAction} className={className}>
       {state.error ? <p className="text-sm text-terracotta">{state.error}</p> : null}
+      {state.message ? <p className="text-sm text-forest">{state.message}</p> : null}
       {state.customerPreview ? (
         <div className="space-y-2 text-sm">
           <p>

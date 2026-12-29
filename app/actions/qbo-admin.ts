@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
 import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import {
@@ -18,6 +18,7 @@ import {
   finishQboConnect,
   invitePermit,
   retryDueInvoices,
+  retryInvoiceNow,
   revokePermit,
   saveDeliveryOverrides,
   saveQboIncomeItem,
@@ -33,12 +34,13 @@ import { getAgentStore } from "@/lib/agent/store";
 
 export type AdminPortalState = {
   error?: string;
+  message?: string;
   customerPreview?: { id: string; name: string };
 };
 
 function requireSetup() {
   if (!qboSetupEnabled()) {
-    throw new AgentError("QuickBooks and permit setup are switched off.");
+    notFound();
   }
 }
 
@@ -56,8 +58,8 @@ async function adminSessionKey() {
 
 export async function addAdminAgent(_prev: AdminPortalState, formData: FormData): Promise<AdminPortalState> {
   await requireAdmin();
+  requireSetup();
   try {
-    requireSetup();
     await addAgent({
       name: String(formData.get("name") ?? ""),
       email: String(formData.get("email") ?? ""),
@@ -75,8 +77,8 @@ export async function updateAdminAgent(
   formData: FormData,
 ): Promise<AdminPortalState> {
   await requireAdmin();
+  requireSetup();
   try {
-    requireSetup();
     await updateAgent({
       agentId,
       name: String(formData.get("name") ?? ""),
@@ -110,12 +112,22 @@ export async function reactivateAdminAgent(agentId: string) {
   revalidatePath("/admin/agents");
 }
 
-export async function assignEngagementPermit(permitId: string, engagementId: string, formData: FormData) {
+export async function assignEngagementPermit(
+  permitId: string,
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
   await requireAdmin();
   requireSetup();
-  const agentId = String(formData.get("agentId") ?? "");
-  await assignPermit(permitId, agentId || null);
+  try {
+    const agentId = String(formData.get("agentId") ?? "");
+    await assignPermit(permitId, agentId || null);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to assign the permit." };
+  }
   revalidatePath(`/admin/engagements/${engagementId}`);
+  return {};
 }
 
 export async function addEngagementPermit(
@@ -225,12 +237,21 @@ export async function voidAdminDelivery(
   redirect(`/admin/engagements/${engagementId}`);
 }
 
-export async function retryAdminInvoice(deliveryId: string, engagementId: string) {
+export async function retryAdminInvoice(
+  deliveryId: string,
+  engagementId: string,
+  _prev: AdminPortalState,
+  _formData: FormData,
+): Promise<AdminPortalState> {
   await requireAdmin();
   requirePortal();
-  const store = await getAgentStore();
-  await createInvoiceForDelivery(deliveryId, { store, notify: true });
-  revalidatePath(`/admin/engagements/${engagementId}`);
+  try {
+    const result = await retryInvoiceNow(deliveryId);
+    revalidatePath(`/admin/engagements/${engagementId}`);
+    return { message: result.message };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to retry the invoice." };
+  }
 }
 
 export async function connectQuickBooks() {

@@ -75,6 +75,9 @@ export type DeliveryRecord = {
   invoicePendingBody: string | null;
   invoicePendingSyncToken: string | null;
   invoicePendingKind: "create" | "update" | "void" | null;
+  invoicePendingRealmId: string | null;
+  invoiceCreateSentAt: number | null;
+  invoiceCreateUnknown: boolean;
 };
 
 export type DeliveryAuditRecord = {

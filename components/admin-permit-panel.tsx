@@ -79,7 +79,10 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
             </p>
             {permit.status === "active" ? (
               <div className="mt-3 space-y-2">
-                <form action={assignEngagementPermit.bind(null, permit.id, engagement.id)} className="flex flex-col gap-2 sm:flex-row">
+                <AdminPortalForm
+                  action={assignEngagementPermit.bind(null, permit.id, engagement.id)}
+                  className="flex flex-col gap-2 sm:flex-row"
+                >
                   <select className="field-control" name="agentId" defaultValue={permit.agentId ?? ""}>
                     <option value="">Unassigned</option>
                     {agents.map((agent) => (
@@ -91,7 +94,7 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                   <button className="btn-secondary" type="submit">
                     Save assignment
                   </button>
-                </form>
+                </AdminPortalForm>
                 <div className="flex flex-col gap-2 sm:flex-row">
                 {portalOn && permit.agentId ? (
                   <form action={inviteEngagementPermit.bind(null, permit.id, engagement.id)}>
@@ -200,11 +203,14 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 {delivery.invoiceStatus === "failed" ||
                 delivery.invoiceStatus === "pending" ||
                 delivery.invoiceStatus === "creating" ? (
-                  <form action={retryAdminInvoice.bind(null, delivery.id, engagement.id)} className="mt-3">
+                  <AdminPortalForm
+                    action={retryAdminInvoice.bind(null, delivery.id, engagement.id)}
+                    className="mt-3"
+                  >
                     <button className="btn-secondary" type="submit">
                       Retry invoice
                     </button>
-                  </form>
+                  </AdminPortalForm>
                 ) : null}
                 {delivery.status !== "voided" ? (
                   <div className="mt-4 grid gap-4 lg:grid-cols-2">

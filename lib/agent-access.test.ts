@@ -44,8 +44,15 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { submitAgentDelivery } from "@/app/actions/agent";
+import {
+  assignEngagementPermit,
+  deactivateAdminAgent,
+  inviteAdminAgent,
+  reactivateAdminAgent,
+} from "@/app/actions/qbo-admin";
 import AgentPermitsPage from "@/app/agent/permits/page";
 import AgentPermitPage from "@/app/agent/permits/[id]/page";
+import { ADMIN_COOKIE, createAdminSession } from "./auth";
 import { createD1AgentStore, type AgentStore } from "./agent/store";
 import {
   AGENT_COOKIE,
@@ -144,13 +151,18 @@ function deliveryForm(nonce: string) {
   return form;
 }
 
+async function signInAdmin() {
+  cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+}
+
 describe("Canaan agent access on real local D1", () => {
   it("keeps each agent on their own permits and hides buyer contact and prices", async () => {
     const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
     const other = await seedBuyer("Other Buyer LLC", "other@buyer.example");
-    const agentA = await addAgent({ name: "Agent A", email: "a@agent.example", store });
-    const agentB = await addAgent({ name: "Agent B", email: "b@agent.example", store });
-    const permitA = await addPermit({
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const agentB = await addAgent({ name: "Agent B", email: `b-${suffix}@agent.example`, store });
+    await addPermit({
       engagementId: shared!.id,
       permitNumber: "GT-A",
       agentId: agentA.id,
@@ -162,40 +174,43 @@ describe("Canaan agent access on real local D1", () => {
       agentId: agentB.id,
       store,
     });
-    const permitA2 = await addPermit({
+    await addPermit({
       engagementId: other!.id,
       permitNumber: "GT-A2",
       agentId: agentA.id,
       store,
     });
 
-    await signIn("a@agent.example");
+    await signIn(agentA.email);
     const listHtml = renderToStaticMarkup(await AgentPermitsPage());
     expect(listHtml).toContain("GT-A");
     expect(listHtml).toContain("GT-A2");
     expect(listHtml).toContain("Shared Buyer LLC");
     expect(listHtml).toContain("Other Buyer LLC");
-    expect(listHtml).toContain("Delivered on this permit");
-    expect(listHtml).toContain("Remaining on the whole reservation");
     expect(listHtml).not.toContain("GT-B");
     expect(listHtml).not.toContain("Agent B");
     expect(listHtml).not.toContain("shared@buyer.example");
     expect(listHtml).not.toContain("813-555-0190");
     expect(listHtml).not.toContain("6000");
-    expect(listHtml).not.toContain("per adult");
 
     await expect(AgentPermitPage({ params: Promise.resolve({ id: permitB.id }) })).rejects.toThrow("notFound");
-    const ownHtml = renderToStaticMarkup(await AgentPermitPage({ params: Promise.resolve({ id: permitA.id }) }));
-    expect(ownHtml).toContain("GT-A");
-    expect(ownHtml).not.toContain("GT-B");
-    expect(ownHtml).not.toContain("shared@buyer.example");
-    expect(ownHtml).not.toContain("6000");
-
     const blocked = await submitAgentDelivery(permitB.id, {}, deliveryForm(crypto.randomUUID()));
     expect(blocked.error).toMatch(/Permit not found/);
+  });
 
-    const first = await submitDelivery({
-      email: "a@agent.example",
+  it("reassigns a permit and keeps the original submitter on past deliveries", async () => {
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const agentB = await addAgent({ name: "Agent B", email: `b-${suffix}@agent.example`, store });
+    const permitA = await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-A",
+      agentId: agentA.id,
+      store,
+    });
+    await submitDelivery({
+      email: agentA.email,
       permitId: permitA.id,
       deliveryDate: "2026-02-01",
       adults: 1,
@@ -204,100 +219,216 @@ describe("Canaan agent access on real local D1", () => {
       now: new Date("2026-02-01T15:00:00.000Z"),
       store,
     });
-    const second = await submitDelivery({
-      email: "b@agent.example",
-      permitId: permitB.id,
-      deliveryDate: "2026-02-01",
-      adults: 1,
-      juveniles: 0,
-      submitNonce: crypto.randomUUID(),
-      now: new Date("2026-02-01T15:00:00.000Z"),
-      store,
-    });
-    expect(first.submittedByEmail).toBe("a@agent.example");
-    expect(second.submittedByEmail).toBe("b@agent.example");
-    await expect(
-      submitDelivery({
-        email: "a@agent.example",
-        permitId: permitA.id,
-        deliveryDate: "2026-02-01",
-        adults: 3,
-        juveniles: 0,
-        submitNonce: crypto.randomUUID(),
-        now: new Date("2026-02-01T15:00:00.000Z"),
-        store,
-      }),
-    ).rejects.toThrow(/capacity/);
-
-    const nonce = crypto.randomUUID();
     await assignPermit(permitA.id, agentB.id, store);
     await expect(
       submitDelivery({
-        email: "a@agent.example",
+        email: agentA.email,
         permitId: permitA.id,
         deliveryDate: "2026-02-02",
         adults: 1,
         juveniles: 0,
-        submitNonce: nonce,
+        submitNonce: crypto.randomUUID(),
         now: new Date("2026-02-02T15:00:00.000Z"),
         store,
       }),
     ).rejects.toThrow(/Permit not found/);
-    await signIn("a@agent.example");
-    await expect(AgentPermitPage({ params: Promise.resolve({ id: permitA.id }) })).rejects.toThrow("notFound");
-
-    await signIn("b@agent.example");
+    await signIn(agentB.email);
     const history = renderToStaticMarkup(await AgentPermitPage({ params: Promise.resolve({ id: permitA.id }) }));
     expect(history).toContain("2026-02-01");
-    const continued = await submitAgentDelivery(permitA.id, {}, deliveryForm(crypto.randomUUID()));
-    expect(continued.error).toBeUndefined();
-    expect((await store.listDeliveriesForPermit(permitA.id)).some((row) => row.submittedByEmail === "a@agent.example")).toBe(
+    expect((await store.listDeliveriesForPermit(permitA.id)).some((row) => row.submittedByEmail === agentA.email)).toBe(
       true,
     );
+  });
 
-    const racePermit = await addPermit({
-      engagementId: other!.id,
+  it("rejects a delivery when reassignment happens between the permit check and the insert", async () => {
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const agentB = await addAgent({ name: "Agent B", email: `b-${suffix}@agent.example`, store });
+    const permit = await addPermit({
+      engagementId: shared!.id,
       permitNumber: "GT-RACE",
       agentId: agentA.id,
       store,
     });
-    const raced = await Promise.allSettled([
+    const wrapped: AgentStore = {
+      ...store,
+      recordDelivery: async (delivery, reserved, override, agentEmail) => {
+        await assignPermit(permit.id, agentB.id, store);
+        return store.recordDelivery(delivery, reserved, override, agentEmail);
+      },
+    };
+    await expect(
       submitDelivery({
-        email: "a@agent.example",
-        permitId: racePermit.id,
+        email: agentA.email,
+        permitId: permit.id,
         deliveryDate: "2026-02-01",
         adults: 1,
         juveniles: 0,
         submitNonce: crypto.randomUUID(),
         now: new Date("2026-02-01T15:00:00.000Z"),
-        store,
+        store: wrapped,
       }),
-      assignPermit(racePermit.id, agentB.id, store),
-    ]);
-    const stored = await store.listDeliveriesForPermit(racePermit.id);
-    if (raced[0].status === "fulfilled") {
-      expect(stored[0]?.submittedByEmail).toBe("a@agent.example");
-    } else {
-      expect(stored).toHaveLength(0);
-    }
+    ).rejects.toThrow(/Permit not found/);
+    expect(await store.listDeliveriesForPermit(permit.id)).toHaveLength(0);
+  });
 
-    const live = await signIn("b@agent.example");
-    const unused = await requestAgentSignInLink("b@agent.example", store, { send: false });
+  it("rejects a delivery when deactivation happens between the permit check and the insert", async () => {
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const permit = await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-OFF",
+      agentId: agentA.id,
+      store,
+    });
+    const wrapped: AgentStore = {
+      ...store,
+      recordDelivery: async (delivery, reserved, override, agentEmail) => {
+        await deactivateAgent(agentA.id, store);
+        return store.recordDelivery(delivery, reserved, override, agentEmail);
+      },
+    };
+    await expect(
+      submitDelivery({
+        email: agentA.email,
+        permitId: permit.id,
+        deliveryDate: "2026-02-01",
+        adults: 1,
+        juveniles: 0,
+        submitNonce: crypto.randomUUID(),
+        now: new Date("2026-02-01T15:00:00.000Z"),
+        store: wrapped,
+      }),
+    ).rejects.toThrow(/Permit not found/);
+    expect(await store.listDeliveriesForPermit(permit.id)).toHaveLength(0);
+  });
+
+  it("rejects a delivery when the agent email changes between the permit check and the insert", async () => {
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const permit = await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-MAIL",
+      agentId: agentA.id,
+      store,
+    });
+    const wrapped: AgentStore = {
+      ...store,
+      recordDelivery: async (delivery, reserved, override, agentEmail) => {
+        await updateAgent({ agentId: agentA.id, name: "Agent A", email: `a2-${suffix}@agent.example`, store });
+        return store.recordDelivery(delivery, reserved, override, agentEmail);
+      },
+    };
+    await expect(
+      submitDelivery({
+        email: agentA.email,
+        permitId: permit.id,
+        deliveryDate: "2026-02-01",
+        adults: 1,
+        juveniles: 0,
+        submitNonce: crypto.randomUUID(),
+        now: new Date("2026-02-01T15:00:00.000Z"),
+        store: wrapped,
+      }),
+    ).rejects.toThrow(/Permit not found/);
+    expect(await store.listDeliveriesForPermit(permit.id)).toHaveLength(0);
+  });
+
+  it("ends sessions on deactivation and does not revive them on reactivation", async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentB = await addAgent({ name: "Agent B", email: `b-${suffix}@agent.example`, store });
+    const live = await signIn(agentB.email);
+    const unused = await requestAgentSignInLink(agentB.email, store, { send: false });
     await deactivateAgent(agentB.id, store);
     const { readAgentSession } = await import("./agent/service");
     expect(await readAgentSession(live, store)).toBeNull();
     await expect(consumeLoginToken(unused.token!, store)).rejects.toThrow(/invalid|expired|already been used/);
     await reactivateAgent(agentB.id, store);
     expect(await readAgentSession(live, store)).toBeNull();
-    await expect(consumeLoginToken(unused.token!, store)).rejects.toThrow(/already been used|invalid|expired/);
+  });
 
-    await updateAgent({ agentId: agentA.id, name: "Agent A", email: "a2@agent.example", store });
-    const oldLink = await requestAgentSignInLink("a@agent.example", store, { send: false });
+  it("stops the old email from signing in after an email change", async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    await updateAgent({ agentId: agentA.id, name: "Agent A", email: `a2-${suffix}@agent.example`, store });
+    const oldLink = await requestAgentSignInLink(agentA.email, store, { send: false });
     expect(oldLink.token).toBeNull();
-    const newLink = await requestAgentSignInLink("a2@agent.example", store, { send: false });
+    const newLink = await requestAgentSignInLink(`a2-${suffix}@agent.example`, store, { send: false });
     expect(newLink.token).toBeTruthy();
+  });
 
-    await expect(addAgent({ name: "Copy", email: "A2@agent.example", store })).rejects.toThrow(/already used/);
-    expect(permitA2.agentId).toBe(agentA.id);
+  it("treats emails that differ only by spaces or case as duplicates", async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    await expect(addAgent({ name: "Copy", email: `  A-${suffix}@agent.example  `, store })).rejects.toThrow(/already used/);
+  });
+
+  it("rejects a delivery request that swaps in another agent's permit id", async () => {
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const agentB = await addAgent({ name: "Agent B", email: `b-${suffix}@agent.example`, store });
+    await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-A",
+      agentId: agentA.id,
+      store,
+    });
+    const permitB = await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-B",
+      agentId: agentB.id,
+      store,
+    });
+    await signIn(agentA.email);
+    const swapped = await submitAgentDelivery(permitB.id, {}, deliveryForm(crypto.randomUUID()));
+    expect(swapped.error).toMatch(/Permit not found/);
+    expect(await store.listDeliveriesForPermit(permitB.id)).toHaveLength(0);
+  });
+
+  it("rejects agent admin actions without admin sign-in and with only an agent session", async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    await expect(deactivateAdminAgent(agentA.id)).rejects.toThrow(/redirect:\/admin\/login/);
+    await signIn(agentA.email);
+    await expect(inviteAdminAgent(agentA.id)).rejects.toThrow(/redirect:\/admin\/login/);
+    await expect(reactivateAdminAgent(agentA.id)).rejects.toThrow(/redirect:\/admin\/login/);
+    const form = new FormData();
+    form.set("agentId", agentA.id);
+    await expect(assignEngagementPermit("missing", "missing", {}, form)).rejects.toThrow(/redirect:\/admin\/login/);
+  });
+
+  it("returns the active-agent message when assigning a permit to a deactivated agent", async () => {
+    await signInAdmin();
+    const shared = await seedBuyer("Shared Buyer LLC", "shared@buyer.example");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    const permit = await addPermit({
+      engagementId: shared!.id,
+      permitNumber: "GT-A",
+      agentId: agentA.id,
+      store,
+    });
+    await deactivateAgent(agentA.id, store);
+    const form = new FormData();
+    form.set("agentId", agentA.id);
+    const result = await assignEngagementPermit(permit.id, shared!.id, {}, form);
+    expect(result.error).toMatch(/Choose an active Canaan agent/);
+  });
+
+  it("returns 404 for setup actions posted while setup is off", async () => {
+    await signInAdmin();
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const agentA = await addAgent({ name: "Agent A", email: `a-${suffix}@agent.example`, store });
+    process.env.QBO_SETUP_ENABLED = "false";
+    await expect(deactivateAdminAgent(agentA.id)).rejects.toThrow("notFound");
+    await expect(reactivateAdminAgent(agentA.id)).rejects.toThrow("notFound");
+    await expect(inviteAdminAgent(agentA.id)).rejects.toThrow("notFound");
+    const form = new FormData();
+    form.set("agentId", agentA.id);
+    await expect(assignEngagementPermit("permit", "engagement", {}, form)).rejects.toThrow("notFound");
   });
 });

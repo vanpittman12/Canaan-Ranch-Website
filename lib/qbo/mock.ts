@@ -282,7 +282,12 @@ function handleQuery(query: string, state: QboMockState) {
   }
   if (/FROM Invoice/i.test(q)) {
     const doc = q.match(/DocNumber = '([^']*)'/i)?.[1];
-    const rows = doc ? state.invoices.filter((row) => row.DocNumber === doc) : state.invoices;
+    const note = q.match(/PrivateNote LIKE '%([^']*)%'/i)?.[1];
+    const rows = doc
+      ? state.invoices.filter((row) => row.DocNumber === doc)
+      : note
+        ? state.invoices.filter((row) => row.PrivateNote.includes(note))
+        : state.invoices;
     return json(200, { QueryResponse: { Invoice: rows } });
   }
   return json(200, { QueryResponse: {} });
