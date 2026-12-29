@@ -528,14 +528,11 @@ describe("QBO fault table on real local D1", () => {
       http: { fetch: refreshFail },
     });
     expect((await store.getDelivery(refreshDelivery.id))?.invoiceStatus).toBe("failed");
-    await store.saveQboConnection({
-      ...(await store.getQboConnection())!,
-      status: "connected",
-      accessExpiresAt: Date.now() + 3600_000,
-    });
+    expect((await store.getQboConnection())?.status).toBe("connected");
     await forceRetry(refreshDelivery.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     expect((await store.getDelivery(refreshDelivery.id))?.invoiceStatus).toBe("created");
+    expect((await store.getQboConnection())?.status).toBe("connected");
 
     const rateLimited = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes("/invoice") && (init?.method ?? "GET") === "POST") {
@@ -579,7 +576,11 @@ describe("QBO fault table on real local D1", () => {
     expect((await store.getDelivery(broken.id))?.invoiceStatus).toBe("failed");
     await forceRetry(broken.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });
-    expect(liveInvoices().filter((row) => row.DocNumber?.includes(broken.id.replace(/-/g, "").slice(0, 12))).length).toBeLessThanOrEqual(1);
+    const recovered = await store.getDelivery(broken.id);
+    const recoveredInvoices = liveInvoices().filter((row) => row.DocNumber === recovered?.invoiceDocNumber);
+    expect(recovered?.invoiceStatus).toBe("created");
+    expect(recoveredInvoices).toHaveLength(1);
+    expect(recoveredInvoices[0].TotalAmt).toBe(6000);
 
     const lookupFail = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes("/query") && String(input).includes("DocNumber")) {
@@ -601,16 +602,17 @@ describe("QBO fault table on real local D1", () => {
     await store.saveDelivery({
       ...(await store.getDelivery(created.id))!,
       invoiceId: null,
-      invoiceDesired: "update",
-      invoiceStatus: "pending",
-      invoiceNextRetryAt: Date.now() - 1,
-      adults: 2,
-      adultAmount: 12000,
-      totalAmount: 12000,
-      status: "corrected",
-      rowVersion: ((await store.getDelivery(created.id))?.rowVersion ?? 1) + 1,
     });
-    await createInvoiceForDelivery(created.id, { store, http: { fetch: lookupFail }, notify: false });
+    await correctDelivery({
+      deliveryId: created.id,
+      adults: 2,
+      juveniles: 0,
+      deliveryDate: "2026-02-01",
+      reason: "lookup fault",
+      store,
+      http: { fetch: lookupFail },
+      invoiceAlreadySent: false,
+    });
     expect((await store.getDelivery(created.id))?.invoiceDesired).toBe("update");
     await forceRetry(created.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });

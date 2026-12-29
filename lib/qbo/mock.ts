@@ -11,6 +11,7 @@ export type MockInvoice = {
   TotalAmt: number;
   Balance: number;
   TxnDate?: string;
+  TxnTaxDetail?: { TotalTax: number };
   CustomerRef: { value: string; name?: string };
   Line: unknown[];
   voided: boolean;
@@ -186,6 +187,7 @@ export async function handleQboMockRequest(
       const lineTotal = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
       invoice.TotalAmt = taxed(lineTotal);
       invoice.Balance = invoice.TotalAmt;
+      invoice.TxnTaxDetail = { TotalTax: Math.round((invoice.TotalAmt - lineTotal) * 100) / 100 };
       invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
       const payload = { Invoice: invoice };
       if (requestid) {
@@ -193,13 +195,15 @@ export async function handleQboMockRequest(
       }
       return json(200, payload);
     }
-    const total = taxed((body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0));
+    const lineTotal = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+    const total = taxed(lineTotal);
     const invoice: MockInvoice = {
       Id: String(state.nextId++),
       SyncToken: "0",
       DocNumber: body.DocNumber || String(1000 + state.nextId),
       PrivateNote: body.PrivateNote ?? "",
       TxnDate: body.TxnDate,
+      TxnTaxDetail: { TotalTax: Math.round((total - lineTotal) * 100) / 100 },
       EmailStatus: body.EmailStatus || "NotSet",
       TotalAmt: total,
       Balance: total,

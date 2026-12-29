@@ -680,6 +680,45 @@ function invoiceLinesMatch(
   });
 }
 
+function invoiceContentMatches(
+  invoice: {
+    TxnDate?: string;
+    PrivateNote?: string;
+    Line?: Array<{
+      Amount?: number;
+      DetailType?: string;
+      Description?: string;
+      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
+    }>;
+  },
+  delivery: DeliveryRecord,
+  engagement: Engagement,
+) {
+  const note = `Canaan Preserve ${engagement.reference} permit ${delivery.permitNumber} delivery ${delivery.id}`;
+  const extraLine = (invoice.Line ?? []).some(
+    (line) =>
+      line.DetailType &&
+      line.DetailType !== "SalesItemLineDetail" &&
+      line.DetailType !== "SubTotalLineDetail" &&
+      line.DetailType !== "TaxLineDetail",
+  );
+  return (
+    !extraLine &&
+    (invoice.TxnDate == null || invoice.TxnDate === delivery.deliveryDate) &&
+    (invoice.PrivateNote == null || invoice.PrivateNote === note) &&
+    invoiceLinesMatch(invoice, delivery)
+  );
+}
+
+async function lastWrittenDelivery(store: AgentStore, delivery: DeliveryRecord) {
+  const audits = await store.listAudit(delivery.id);
+  const corrected = [...audits].reverse().find((row) => row.action === "corrected" && row.beforeJson);
+  if (!corrected?.beforeJson) {
+    return delivery;
+  }
+  return JSON.parse(corrected.beforeJson) as DeliveryRecord;
+}
+
 function invoiceNeedsUpdate(
   invoice: {
     TxnDate?: string;
@@ -705,8 +744,11 @@ async function noteInvoiceTax(
   store: AgentStore,
   delivery: DeliveryRecord,
   engagement: Engagement,
-  invoice: { TotalAmt?: number; DocNumber?: string; Id: string },
+  invoice: { TotalAmt?: number; DocNumber?: string; Id: string; TxnTaxDetail?: { TotalTax?: number } },
 ) {
+  if (!(Number(invoice.TxnTaxDetail?.TotalTax) > 0)) {
+    return;
+  }
   if (invoice.TotalAmt == null || Number(invoice.TotalAmt) === delivery.totalAmount) {
     return;
   }
@@ -951,14 +993,14 @@ async function settleVoidInvoice(
       invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
     }
     if (!invoice) {
-      return finishInvoiceWork(db, delivery, lockOwner, {
+      return await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "none",
         invoiceStatus: "voided",
         invoiceError: null,
       });
     }
     if (invoice.TotalAmt === 0) {
-      return finishInvoiceWork(db, delivery, lockOwner, {
+      return await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "none",
         invoiceStatus: "voided",
         invoiceId: invoice.Id,
@@ -988,7 +1030,7 @@ async function settleVoidInvoice(
       `void${delivery.id.replace(/-/g, "").slice(0, 40)}`,
       http,
     );
-    return finishInvoiceWork(db, delivery, lockOwner, {
+    return await finishInvoiceWork(db, delivery, lockOwner, {
       invoiceDesired: "none",
       invoiceStatus: "voided",
       invoiceId: voided.Id,
@@ -1061,6 +1103,23 @@ async function settleUpdatedInvoice(
         );
       }
       return saved;
+    } else if (
+      !invoiceContentMatches(invoice, delivery, engagement) &&
+      !invoiceContentMatches(invoice, await lastWrittenDelivery(db, delivery), engagement)
+    ) {
+      const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "manual",
+        invoiceStatus: "manual",
+        invoiceId: invoice.Id,
+        invoiceError: "This invoice was edited in QuickBooks. Update it there. The invoice was left unchanged.",
+      });
+      if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+        await notifyVanProblem(
+          `Handle invoice in QuickBooks — ${engagement.reference}`,
+          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was edited in QuickBooks after this site last wrote it. Update the date, counts, amounts, or note in QuickBooks. The invoice was left unchanged.`,
+        );
+      }
+      return saved;
     } else if (invoiceNeedsUpdate(invoice, delivery, engagement)) {
       invoice = await qboUpdateInvoice(
         connection,
@@ -1089,7 +1148,7 @@ async function settleUpdatedInvoice(
       });
       return settleInvoice(delivery.id, { store: db, http, notify: false });
     }
-    return finishInvoiceWork(db, delivery, lockOwner, {
+    return await finishInvoiceWork(db, delivery, lockOwner, {
       invoiceDesired: "none",
       invoiceStatus: "created",
       invoiceId: invoice.Id,
@@ -1160,10 +1219,11 @@ export async function correctDelivery(input: {
     throw new AgentError("Say whether this invoice was already sent to the buyer.");
   }
   const db = input.store ?? (await getAgentStore());
-  const delivery = await db.getDelivery(input.deliveryId);
-  if (!delivery || delivery.status === "voided") {
+  const stored = await db.getDelivery(input.deliveryId);
+  if (!stored || stored.status === "voided") {
     throw new AgentError("Delivery not found.");
   }
+  const delivery = { ...stored };
   const adults = parseCount(input.adults, "adults accepted");
   const juveniles = parseCount(input.juveniles, "juveniles accepted");
   if (adults + juveniles === 0) {

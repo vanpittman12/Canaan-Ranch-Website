@@ -187,6 +187,9 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                       className="space-y-2"
                     >
                       <p className="font-medium">Correct</p>
+                      <p className="text-muted">
+                        If this invoice was edited in QuickBooks, the correction is saved here and the invoice is left unchanged. Update that invoice in QuickBooks.
+                      </p>
                       <label className="block" htmlFor={`correct-date-${delivery.id}`}>
                         <span className="type-label">Delivery date</span>
                         <input

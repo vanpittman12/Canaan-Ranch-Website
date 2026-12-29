@@ -69,6 +69,11 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       {
+        source: "/privacy.html",
+        destination: "/privacy",
+        permanent: true,
+      },
+      {
         source: "/",
         has: [{ type: "host", value: "www.canaanpreserve.com" }],
         destination: "https://canaanpreserve.com/",

@@ -32,6 +32,7 @@ export type QboInvoice = {
   PrivateNote?: string;
   TxnDate?: string;
   Line?: QboInvoiceLine[];
+  TxnTaxDetail?: { TotalTax?: number };
 };
 
 export class QboRequestError extends Error {

@@ -102,6 +102,8 @@ describe("Worker-safe public routes", () => {
     expect(nextConfig).not.toContain("s-maxage=31536000");
     expect(nextConfig.match(/source: "\/privacy-policy"/g)).toHaveLength(1);
     expect(redirects).toContain("/privacy-policy /privacy 308");
+    expect(redirects).toContain("/privacy.html /privacy 308");
+    expect(nextConfig).toContain('source: "/privacy.html"');
   });
 
   it("asserts privacy/terms HTML is in the OpenNext Worker assets after cf:build", () => {
