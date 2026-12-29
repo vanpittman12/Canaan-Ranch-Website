@@ -59,6 +59,10 @@ export type DeliveryRecord = {
   qboRealmId: string | null;
   invoiceDesired: "create" | "update" | "void" | "none" | "manual";
   rowVersion: number;
+  invoicePendingRequestId: string | null;
+  invoicePendingBody: string | null;
+  invoicePendingSyncToken: string | null;
+  invoicePendingKind: "create" | "update" | "void" | null;
 };
 
 export type DeliveryAuditRecord = {

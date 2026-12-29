@@ -79,7 +79,11 @@ export const AGENT_PORTAL_SCHEMA = [
     invoice_lock_until INTEGER,
     qbo_realm_id TEXT,
     invoice_desired TEXT NOT NULL DEFAULT 'create',
-    row_version INTEGER NOT NULL DEFAULT 1
+    row_version INTEGER NOT NULL DEFAULT 1,
+    invoice_pending_request_id TEXT,
+    invoice_pending_body TEXT,
+    invoice_pending_sync_token TEXT,
+    invoice_pending_kind TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS deliveries_engagement ON deliveries(engagement_id)`,
   `CREATE INDEX IF NOT EXISTS deliveries_permit ON deliveries(permit_id)`,

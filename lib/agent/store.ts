@@ -69,7 +69,17 @@ export type AgentStore = {
     next: DeliveryRecord,
     reserved: number,
     override: boolean,
+    audit: DeliveryAuditRecord,
   ): Promise<"ok" | "capacity" | "missing">;
+  savePendingWrite(
+    id: string,
+    pending: {
+      requestId: string;
+      body: string;
+      syncToken: string | null;
+      kind: "create" | "update" | "void";
+    },
+  ): Promise<void>;
   claimInvoiceWork(id: string, now: number, owner: string, ttlMs: number): Promise<DeliveryRecord | null>;
   queueInvoiceRetry(id: string, now: number): Promise<void>;
   listDueInvoices(now: number, limit: number): Promise<DeliveryRecord[]>;
@@ -419,16 +429,14 @@ export function createMemoryAgentStore(): AgentStore {
         const previous = { ...row };
         row.status = "voided";
         row.rowVersion += 1;
-        if (row.invoiceDesired !== "manual") {
-          row.invoiceDesired = "void";
-          row.invoiceStatus = "pending";
-          row.invoiceNextRetryAt = Date.now();
-        }
+        row.invoiceDesired = "void";
+        row.invoiceStatus = "pending";
+        row.invoiceNextRetryAt = Date.now();
         await saveMemoryToDisk();
         return previous;
       });
     },
-    async applyCorrection(next, reserved, override) {
+    async applyCorrection(next, reserved, override, audit) {
       return withMemoryLock(async () => {
         const row = memory.deliveries.find((item) => item.id === next.id);
         if (!row || row.status === "voided" || row.rowVersion !== next.rowVersion) {
@@ -453,8 +461,22 @@ export function createMemoryAgentStore(): AgentStore {
           row.invoiceStatus = "pending";
           row.invoiceNextRetryAt = Date.now();
         }
+        memory.audit.push(audit);
         await saveMemoryToDisk();
         return "ok";
+      });
+    },
+    async savePendingWrite(id, pending) {
+      await withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (!row) {
+          return;
+        }
+        row.invoicePendingRequestId = pending.requestId;
+        row.invoicePendingBody = pending.body;
+        row.invoicePendingSyncToken = pending.syncToken;
+        row.invoicePendingKind = pending.kind;
+        await saveMemoryToDisk();
       });
     },
     async queueInvoiceRetry(id, now) {
@@ -659,6 +681,10 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
     qboRealmId: row.qbo_realm_id ? String(row.qbo_realm_id) : null,
     invoiceDesired: (row.invoice_desired as DeliveryRecord["invoiceDesired"]) || "create",
     rowVersion: Number(row.row_version ?? 1),
+    invoicePendingRequestId: row.invoice_pending_request_id ? String(row.invoice_pending_request_id) : null,
+    invoicePendingBody: row.invoice_pending_body ? String(row.invoice_pending_body) : null,
+    invoicePendingSyncToken: row.invoice_pending_sync_token ? String(row.invoice_pending_sync_token) : null,
+    invoicePendingKind: (row.invoice_pending_kind as DeliveryRecord["invoicePendingKind"]) || null,
   };
 }
 
@@ -670,6 +696,18 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       return;
     }
     await db.batch(AGENT_PORTAL_SCHEMA.map((sql) => db.prepare(sql)));
+    for (const column of [
+      "invoice_pending_request_id TEXT",
+      "invoice_pending_body TEXT",
+      "invoice_pending_sync_token TEXT",
+      "invoice_pending_kind TEXT",
+    ]) {
+      try {
+        await db.prepare(`ALTER TABLE deliveries ADD COLUMN ${column}`).run();
+      } catch {
+        // Column already exists on databases created from the current schema.
+      }
+    }
     d1SchemaReady.add(db);
   };
 
@@ -1016,7 +1054,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           `UPDATE deliveries SET invoice_status=?, invoice_id=?, invoice_doc_number=?, invoice_sync_token=?,
             invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?, invoice_error=?,
             invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?, qbo_realm_id=?,
-            invoice_desired=?, invoice_lock_owner=NULL, invoice_lock_until=NULL
+            invoice_desired=?, invoice_pending_request_id=?, invoice_pending_body=?, invoice_pending_sync_token=?,
+            invoice_pending_kind=?, invoice_lock_owner=NULL, invoice_lock_until=NULL
            WHERE id=? AND invoice_lock_owner=? AND row_version=?`,
         )
         .bind(
@@ -1035,12 +1074,26 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.qboCustomerId,
           delivery.qboRealmId,
           delivery.invoiceDesired,
+          delivery.invoicePendingRequestId,
+          delivery.invoicePendingBody,
+          delivery.invoicePendingSyncToken,
+          delivery.invoicePendingKind,
           delivery.id,
           lockOwner,
           delivery.rowVersion,
         )
         .run();
       return (result.meta?.changes ?? 0) > 0;
+    },
+    async savePendingWrite(id, pending) {
+      await ensure();
+      await db
+        .prepare(
+          `UPDATE deliveries SET invoice_pending_request_id=?, invoice_pending_body=?,
+             invoice_pending_sync_token=?, invoice_pending_kind=? WHERE id=?`,
+        )
+        .bind(pending.requestId, pending.body, pending.syncToken, pending.kind, id)
+        .run();
     },
     async rememberInvoice(id, invoice) {
       await ensure();
@@ -1152,8 +1205,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       const result = await db
         .prepare(
           `UPDATE deliveries SET status = 'voided', row_version = row_version + 1,
-             invoice_desired = CASE WHEN invoice_desired = 'manual' THEN 'manual' ELSE 'void' END,
-             invoice_status = CASE WHEN invoice_desired = 'manual' THEN invoice_status ELSE 'pending' END,
+             invoice_desired = 'void',
+             invoice_status = 'pending',
              invoice_next_retry_at = ?
            WHERE id = ? AND status != 'voided' AND row_version = ?`,
         )
@@ -1161,42 +1214,64 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         .run();
       return (result.meta?.changes ?? 0) > 0 ? previous : null;
     },
-    async applyCorrection(next, reserved, override) {
+    async applyCorrection(next, reserved, override, audit) {
       await ensure();
-      const result = await db
-        .prepare(
-          `UPDATE deliveries SET delivery_date = ?, adults = ?, juveniles = ?, status = 'corrected',
-             adult_amount = ?, juvenile_amount = ?, total_amount = ?, row_version = row_version + 1,
-             invoice_desired = CASE WHEN invoice_desired = 'manual' THEN 'manual' ELSE 'update' END,
-             invoice_status = CASE WHEN invoice_desired = 'manual' THEN invoice_status ELSE 'pending' END,
-             invoice_next_retry_at = ?
-           WHERE id = ? AND status != 'voided' AND row_version = ?
-             AND (? = 1 OR (
-               SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
-               WHERE engagement_id = ? AND status != 'voided' AND id != ?
-             ) + ? <= ?)`,
-        )
-        .bind(
-          next.deliveryDate,
-          next.adults,
-          next.juveniles,
-          next.adultAmount,
-          next.juvenileAmount,
-          next.totalAmount,
-          Date.now(),
-          next.id,
-          next.rowVersion,
-          override ? 1 : 0,
-          next.engagementId,
-          next.id,
-          next.adults + next.juveniles,
-          reserved,
-        )
-        .run();
-      if ((result.meta?.changes ?? 0) > 0) {
+      const results = await db.batch([
+        db
+          .prepare(
+            `UPDATE deliveries SET delivery_date = ?, adults = ?, juveniles = ?, status = 'corrected',
+               adult_amount = ?, juvenile_amount = ?, total_amount = ?, row_version = row_version + 1,
+               invoice_desired = CASE WHEN invoice_desired = 'manual' THEN 'manual' ELSE 'update' END,
+               invoice_status = CASE WHEN invoice_desired = 'manual' THEN invoice_status ELSE 'pending' END,
+               invoice_next_retry_at = ?
+             WHERE id = ? AND status != 'voided' AND row_version = ?
+               AND (? = 1 OR (
+                 SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
+                 WHERE engagement_id = ? AND status != 'voided' AND id != ?
+               ) + ? <= ?)`,
+          )
+          .bind(
+            next.deliveryDate,
+            next.adults,
+            next.juveniles,
+            next.adultAmount,
+            next.juvenileAmount,
+            next.totalAmount,
+            Date.now(),
+            next.id,
+            next.rowVersion,
+            override ? 1 : 0,
+            next.engagementId,
+            next.id,
+            next.adults + next.juveniles,
+            reserved,
+          ),
+        db
+          .prepare(
+            `INSERT INTO delivery_audit (id, delivery_id, action, reason, actor, at, before_json, after_json)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE EXISTS (
+               SELECT 1 FROM deliveries WHERE id = ? AND row_version = ? AND status = 'corrected'
+             )`,
+          )
+          .bind(
+            audit.id,
+            audit.deliveryId,
+            audit.action,
+            audit.reason,
+            audit.actor,
+            audit.at,
+            audit.beforeJson,
+            audit.afterJson,
+            next.id,
+            next.rowVersion + 1,
+          ),
+      ]);
+      void results;
+      const current = await this.getDelivery(next.id);
+      if (current && current.status === "corrected" && current.rowVersion === next.rowVersion + 1) {
         return "ok";
       }
-      const current = await this.getDelivery(next.id);
       if (!current || current.status === "voided" || current.rowVersion !== next.rowVersion) {
         return "missing";
       }

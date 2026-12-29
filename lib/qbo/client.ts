@@ -54,6 +54,10 @@ export function isQboNotFoundBody(status: number, body: string) {
   return /object not found|not found|"code"\s*:\s*"?610"?/i.test(body);
 }
 
+export function isQboStale(error: unknown) {
+  return error instanceof QboRequestError && /5010|stale object/i.test(error.body);
+}
+
 export function isQboNotFound(error: unknown) {
   return error instanceof QboRequestError && error.notFound;
 }

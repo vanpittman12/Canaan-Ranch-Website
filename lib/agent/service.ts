@@ -21,6 +21,7 @@ import {
   exchangeAuthorizationCode,
   invoiceUrlFor,
   isQboNotFound,
+  isQboStale,
   qboCreateCustomer,
   qboCreateInvoice,
   qboQuery,
@@ -356,6 +357,10 @@ export async function submitDelivery(input: {
     qboRealmId: null,
     invoiceDesired: "create",
     rowVersion: 1,
+    invoicePendingRequestId: null,
+    invoicePendingBody: null,
+    invoicePendingSyncToken: null,
+    invoicePendingKind: null,
     invoiceRequestId: crypto.randomUUID().replace(/-/g, "").slice(0, 50),
     invoiceStatus: "pending",
     invoiceId: null,
@@ -643,101 +648,63 @@ function invoiceRequestIdFor(delivery: DeliveryRecord) {
   return `v${delivery.rowVersion}${delivery.invoiceRequestId}`.slice(0, 50);
 }
 
-function invoiceLinesMatch(
-  invoice: {
-    Line?: Array<{
-      Amount?: number;
-      DetailType?: string;
-      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
-    }>;
-  },
+function clearedPending() {
+  return {
+    invoicePendingRequestId: null,
+    invoicePendingBody: null,
+    invoicePendingSyncToken: null,
+    invoicePendingKind: null,
+  };
+}
+
+function correctionDetails(delivery: DeliveryRecord) {
+  return `date ${delivery.deliveryDate}, ${delivery.adults} adults at $${delivery.adultRate}, ${delivery.juveniles} juveniles at $${delivery.juvenileRate}, total $${delivery.totalAmount}`;
+}
+
+async function markEditedInvoice(
+  db: AgentStore,
   delivery: DeliveryRecord,
+  lockOwner: string,
+  engagement: Engagement,
+  invoice: { Id: string; DocNumber?: string },
 ) {
-  const lines = (invoice.Line ?? []).filter(
-    (line) => !line.DetailType || line.DetailType === "SalesItemLineDetail",
-  );
-  const expected = [];
-  if (delivery.adults > 0) {
-    expected.push({ amount: delivery.adultAmount, qty: delivery.adults, rate: delivery.adultRate });
-  }
-  if (delivery.juveniles > 0) {
-    expected.push({
-      amount: delivery.juvenileAmount,
-      qty: delivery.juveniles,
-      rate: delivery.juvenileRate,
-    });
-  }
-  if (lines.length !== expected.length) {
-    return false;
-  }
-  return expected.every((want, index) => {
-    const line = lines[index];
-    return (
-      Number(line.Amount) === want.amount &&
-      Number(line.SalesItemLineDetail?.Qty) === want.qty &&
-      Number(line.SalesItemLineDetail?.UnitPrice) === want.rate
-    );
+  const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+    ...clearedPending(),
+    invoiceDesired: "manual",
+    invoiceStatus: "manual",
+    invoiceId: invoice.Id,
+    invoiceError: "This invoice was edited in QuickBooks. Update it there. The invoice was left unchanged.",
   });
-}
-
-function invoiceContentMatches(
-  invoice: {
-    TxnDate?: string;
-    PrivateNote?: string;
-    Line?: Array<{
-      Amount?: number;
-      DetailType?: string;
-      Description?: string;
-      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
-    }>;
-  },
-  delivery: DeliveryRecord,
-  engagement: Engagement,
-) {
-  const note = `Canaan Preserve ${engagement.reference} permit ${delivery.permitNumber} delivery ${delivery.id}`;
-  const extraLine = (invoice.Line ?? []).some(
-    (line) =>
-      line.DetailType &&
-      line.DetailType !== "SalesItemLineDetail" &&
-      line.DetailType !== "SubTotalLineDetail" &&
-      line.DetailType !== "TaxLineDetail",
-  );
-  return (
-    !extraLine &&
-    (invoice.TxnDate == null || invoice.TxnDate === delivery.deliveryDate) &&
-    (invoice.PrivateNote == null || invoice.PrivateNote === note) &&
-    invoiceLinesMatch(invoice, delivery)
-  );
-}
-
-async function lastWrittenDelivery(store: AgentStore, delivery: DeliveryRecord) {
-  const audits = await store.listAudit(delivery.id);
-  const corrected = [...audits].reverse().find((row) => row.action === "corrected" && row.beforeJson);
-  if (!corrected?.beforeJson) {
-    return delivery;
+  if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was edited in QuickBooks after this site last wrote it. Enter ${correctionDetails(delivery)} in QuickBooks. The invoice was left unchanged.`,
+    );
   }
-  return JSON.parse(corrected.beforeJson) as DeliveryRecord;
+  return saved;
 }
 
-function invoiceNeedsUpdate(
-  invoice: {
-    TxnDate?: string;
-    PrivateNote?: string;
-    Line?: Array<{
-      Amount?: number;
-      DetailType?: string;
-      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
-    }>;
-  },
+async function replayPendingWrite(
+  db: AgentStore,
   delivery: DeliveryRecord,
-  engagement: Engagement,
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  http: QboHttp,
 ) {
-  const note = `Canaan Preserve ${engagement.reference} permit ${delivery.permitNumber} delivery ${delivery.id}`;
-  return (
-    invoice.TxnDate !== delivery.deliveryDate ||
-    (invoice.PrivateNote != null && invoice.PrivateNote !== note) ||
-    !invoiceLinesMatch(invoice, delivery)
-  );
+  if (!delivery.invoicePendingRequestId || !delivery.invoicePendingBody || !delivery.invoicePendingKind) {
+    return null;
+  }
+  const body = JSON.parse(delivery.invoicePendingBody) as Record<string, unknown>;
+  if (delivery.invoicePendingKind === "void") {
+    return qboVoidInvoice(
+      connection,
+      accessToken,
+      { Id: String(body.Id), SyncToken: String(body.SyncToken) },
+      delivery.invoicePendingRequestId,
+      http,
+    );
+  }
+  return qboCreateInvoice(connection, accessToken, body, delivery.invoicePendingRequestId, http);
 }
 
 async function noteInvoiceTax(
@@ -862,14 +829,20 @@ export async function createInvoiceForDelivery(
       invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
     }
     if (!invoice) {
+      const payload = invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName);
+      const requestId = delivery.invoicePendingRequestId ?? delivery.invoiceRequestId;
+      await db.savePendingWrite(delivery.id, {
+        requestId,
+        body: JSON.stringify(payload),
+        syncToken: null,
+        kind: "create",
+      });
+      delivery.invoicePendingRequestId = requestId;
+      delivery.invoicePendingBody = JSON.stringify(payload);
+      delivery.invoicePendingSyncToken = null;
+      delivery.invoicePendingKind = "create";
       try {
-        invoice = await qboCreateInvoice(
-          connection,
-          accessToken,
-          invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
-          delivery.invoiceRequestId,
-          http,
-        );
+        invoice = await qboCreateInvoice(connection, accessToken, payload, requestId, http);
       } catch (error) {
         invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
         if (!invoice) {
@@ -892,6 +865,7 @@ export async function createInvoiceForDelivery(
       invoiceNextRetryAt: null,
       qboCustomerId: customerId,
       qboRealmId: connection.realmId,
+      ...clearedPending(),
     };
     const latest = await db.getDelivery(delivery.id);
     if (!latest || latest.rowVersion !== delivery.rowVersion || latest.status === "voided" || latest.invoiceDesired !== "create") {
@@ -1023,14 +997,66 @@ async function settleVoidInvoice(
       }
       return saved;
     }
-    const voided = await qboVoidInvoice(
-      connection,
-      accessToken,
-      { Id: invoice.Id, SyncToken: invoice.SyncToken },
-      `void${delivery.id.replace(/-/g, "").slice(0, 40)}`,
-      http,
-    );
+    const voidBody = { Id: invoice.Id, SyncToken: invoice.SyncToken };
+    const voidRequestId =
+      delivery.invoicePendingKind === "void" && delivery.invoicePendingRequestId
+        ? delivery.invoicePendingRequestId
+        : `void${delivery.id.replace(/-/g, "").slice(0, 40)}`;
+    await db.savePendingWrite(delivery.id, {
+      requestId: voidRequestId,
+      body: JSON.stringify(voidBody),
+      syncToken: invoice.SyncToken,
+      kind: "void",
+    });
+    delivery.invoicePendingRequestId = voidRequestId;
+    delivery.invoicePendingBody = JSON.stringify(voidBody);
+    delivery.invoicePendingSyncToken = invoice.SyncToken;
+    delivery.invoicePendingKind = "void";
+    let voided;
+    try {
+      voided = await qboVoidInvoice(connection, accessToken, voidBody, voidRequestId, http);
+    } catch (error) {
+      if (!isQboStale(error)) {
+        throw error;
+      }
+      const latestInvoice = await readInvoiceOrMissing(connection, accessToken, invoice.Id, http);
+      if (!latestInvoice || latestInvoice.TotalAmt === 0) {
+        return await finishInvoiceWork(db, delivery, lockOwner, {
+          ...clearedPending(),
+          invoiceDesired: "none",
+          invoiceStatus: "voided",
+          invoiceId: invoice.Id,
+          invoiceSyncToken: latestInvoice?.SyncToken ?? invoice.SyncToken,
+          invoiceError: null,
+        });
+      }
+      if (invoiceIsLiveLocked(latestInvoice)) {
+        const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+          ...clearedPending(),
+          invoiceDesired: "manual",
+          invoiceStatus: "manual",
+          invoiceId: latestInvoice.Id,
+          invoiceError: "This invoice was already sent or paid. Void it in QuickBooks.",
+        });
+        if (engagement && (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString()))) {
+          await notifyVanProblem(
+            `Handle invoice in QuickBooks — ${engagement.reference}`,
+            `Delivery ${delivery.id} was voided, but invoice ${latestInvoice.DocNumber ?? latestInvoice.Id} was already emailed or paid. Void or credit it in QuickBooks. The invoice was left unchanged.`,
+          );
+        }
+        return saved;
+      }
+      const retryBody = { Id: latestInvoice.Id, SyncToken: latestInvoice.SyncToken };
+      await db.savePendingWrite(delivery.id, {
+        requestId: `${voidRequestId}r`.slice(0, 50),
+        body: JSON.stringify(retryBody),
+        syncToken: latestInvoice.SyncToken,
+        kind: "void",
+      });
+      voided = await qboVoidInvoice(connection, accessToken, retryBody, `${voidRequestId}r`.slice(0, 50), http);
+    }
     return await finishInvoiceWork(db, delivery, lockOwner, {
+      ...clearedPending(),
       invoiceDesired: "none",
       invoiceStatus: "voided",
       invoiceId: voided.Id,
@@ -1076,6 +1102,27 @@ async function settleUpdatedInvoice(
         ? delivery.qboCustomerId
         : await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
     const docNumber = invoiceDocNumber(delivery);
+    if (delivery.invoicePendingRequestId) {
+      try {
+        const replayed = await replayPendingWrite(db, delivery, connection, accessToken, http);
+        if (replayed) {
+          delivery.invoiceId = replayed.Id;
+          delivery.invoiceSyncToken = replayed.SyncToken;
+          delivery.invoicePendingRequestId = null;
+          delivery.invoicePendingBody = null;
+          delivery.invoicePendingSyncToken = null;
+          delivery.invoicePendingKind = null;
+        }
+      } catch (error) {
+        if (isQboStale(error)) {
+          const current = delivery.invoiceId
+            ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
+            : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+          return markEditedInvoice(db, delivery, lockOwner, engagement, current ?? { Id: delivery.invoiceId ?? "", DocNumber: docNumber });
+        }
+        throw error;
+      }
+    }
     let invoice = delivery.invoiceId
       ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
       : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
@@ -1083,13 +1130,15 @@ async function settleUpdatedInvoice(
       invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
     }
     if (!invoice) {
-      invoice = await qboCreateInvoice(
-        connection,
-        accessToken,
-        invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
-        invoiceRequestIdFor(delivery),
-        http,
-      );
+      const payload = invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName);
+      const requestId = invoiceRequestIdFor(delivery);
+      await db.savePendingWrite(delivery.id, {
+        requestId,
+        body: JSON.stringify(payload),
+        syncToken: null,
+        kind: "create",
+      });
+      invoice = await qboCreateInvoice(connection, accessToken, payload, requestId, http);
     } else if (invoiceIsLiveLocked(invoice)) {
       const saved = await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "manual",
@@ -1103,39 +1152,34 @@ async function settleUpdatedInvoice(
         );
       }
       return saved;
-    } else if (
-      !invoiceContentMatches(invoice, delivery, engagement) &&
-      !invoiceContentMatches(invoice, await lastWrittenDelivery(db, delivery), engagement)
-    ) {
-      const saved = await finishInvoiceWork(db, delivery, lockOwner, {
-        invoiceDesired: "manual",
-        invoiceStatus: "manual",
-        invoiceId: invoice.Id,
-        invoiceError: "This invoice was edited in QuickBooks. Update it there. The invoice was left unchanged.",
+    } else if (delivery.invoiceSyncToken && invoice.SyncToken !== delivery.invoiceSyncToken) {
+      return markEditedInvoice(db, delivery, lockOwner, engagement, invoice);
+    } else {
+      const payload = {
+        ...invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
+        Id: invoice.Id,
+        SyncToken: invoice.SyncToken,
+        sparse: true,
+      };
+      const requestId = `upd${delivery.id.replace(/-/g, "").slice(0, 40)}${delivery.rowVersion}`.slice(0, 50);
+      await db.savePendingWrite(delivery.id, {
+        requestId,
+        body: JSON.stringify(payload),
+        syncToken: invoice.SyncToken,
+        kind: "update",
       });
-      if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
-        await notifyVanProblem(
-          `Handle invoice in QuickBooks — ${engagement.reference}`,
-          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was edited in QuickBooks after this site last wrote it. Update the date, counts, amounts, or note in QuickBooks. The invoice was left unchanged.`,
-        );
+      delivery.invoicePendingRequestId = requestId;
+      delivery.invoicePendingBody = JSON.stringify(payload);
+      delivery.invoicePendingSyncToken = invoice.SyncToken;
+      delivery.invoicePendingKind = "update";
+      try {
+        invoice = await qboUpdateInvoice(connection, accessToken, payload, requestId, http);
+      } catch (error) {
+        if (isQboStale(error)) {
+          return markEditedInvoice(db, delivery, lockOwner, engagement, invoice);
+        }
+        throw error;
       }
-      return saved;
-    } else if (invoiceNeedsUpdate(invoice, delivery, engagement)) {
-      invoice = await qboUpdateInvoice(
-        connection,
-        accessToken,
-        {
-          ...invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
-          Id: invoice.Id,
-          SyncToken: invoice.SyncToken,
-          sparse: true,
-        },
-        `upd${delivery.id.replace(/-/g, "").slice(0, 40)}${delivery.rowVersion}`.slice(0, 50),
-        http,
-      );
-    }
-    if (!invoiceLinesMatch(invoice, delivery)) {
-      throw new Error("QuickBooks invoice lines do not match the corrected delivery.");
     }
     await noteInvoiceTax(db, delivery, engagement, invoice);
     const latest = await db.getDelivery(delivery.id);
@@ -1149,6 +1193,7 @@ async function settleUpdatedInvoice(
       return settleInvoice(delivery.id, { store: db, http, notify: false });
     }
     return await finishInvoiceWork(db, delivery, lockOwner, {
+      ...clearedPending(),
       invoiceDesired: "none",
       invoiceStatus: "created",
       invoiceId: invoice.Id,
@@ -1251,14 +1296,7 @@ export async function correctDelivery(input: {
     status: "corrected",
     ...amounts,
   };
-  const applied = await db.applyCorrection(next, engagement.intake.tortoiseCount, settings.capacityOverride);
-  if (applied === "missing") {
-    throw new AgentError("Delivery not found.");
-  }
-  if (applied === "capacity") {
-    throw new AgentError("This correction would exceed reserved capacity.");
-  }
-  await db.addAudit({
+  const applied = await db.applyCorrection(next, engagement.intake.tortoiseCount, settings.capacityOverride, {
     id: crypto.randomUUID(),
     deliveryId: delivery.id,
     action: "corrected",
@@ -1268,6 +1306,12 @@ export async function correctDelivery(input: {
     beforeJson: JSON.stringify(delivery),
     afterJson: JSON.stringify(next),
   });
+  if (applied === "missing") {
+    throw new AgentError("Delivery not found.");
+  }
+  if (applied === "capacity") {
+    throw new AgentError("This correction would exceed reserved capacity.");
+  }
   if (input.invoiceAlreadySent) {
     const current = await db.getDelivery(delivery.id);
     if (current) {
@@ -1279,7 +1323,7 @@ export async function correctDelivery(input: {
     }
     await notifyVanProblem(
       `Handle invoice in QuickBooks — ${engagement.reference}`,
-      `Delivery ${delivery.id} was corrected after the invoice was marked sent. Update it in QuickBooks.`,
+      `Delivery ${delivery.id} was corrected after the invoice was marked sent. Enter ${correctionDetails({ ...delivery, adults, juveniles, deliveryDate: input.deliveryDate, ...amounts })} in QuickBooks.`,
     );
   } else {
     await settleInvoice(delivery.id, { store: db, http: input.http, notify: false });

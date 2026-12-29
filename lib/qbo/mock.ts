@@ -184,6 +184,9 @@ export async function handleQboMockRequest(
       invoice.Line = body.Line ?? invoice.Line;
       invoice.PrivateNote = body.PrivateNote ?? invoice.PrivateNote;
       invoice.TxnDate = body.TxnDate ?? invoice.TxnDate;
+      if (body.CustomerRef) {
+        invoice.CustomerRef = body.CustomerRef;
+      }
       const lineTotal = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
       invoice.TotalAmt = taxed(lineTotal);
       invoice.Balance = invoice.TotalAmt;
