@@ -17,8 +17,18 @@ export async function POST(request: Request) {
     return new Response("Not found.", { status: 404 });
   }
   if (!agentPortalEnabled()) {
+    const { fwcMatchEnabled } = await import("@/lib/feature-flags");
+    if (fwcMatchEnabled()) {
+      const { maybeAlertLookupHealth } = await import("@/lib/fwc/service");
+      await maybeAlertLookupHealth();
+    }
     return Response.json({ skipped: true, reason: "agent portal off" });
   }
   const summary = await retryDueInvoices();
+  const { fwcMatchEnabled } = await import("@/lib/feature-flags");
+  if (fwcMatchEnabled()) {
+    const { maybeAlertLookupHealth } = await import("@/lib/fwc/service");
+    await maybeAlertLookupHealth();
+  }
   return Response.json(summary, { headers: { "Cache-Control": "no-store" } });
 }

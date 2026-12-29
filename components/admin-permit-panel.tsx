@@ -10,10 +10,12 @@ import {
   saveEngagementOverrides,
   voidAdminDelivery,
 } from "@/app/actions/qbo-admin";
+import { AdminFwcPermit } from "@/components/admin-fwc-permit";
 import { AdminPortalForm } from "@/components/admin-portal-form";
 import { formatEastern } from "@/lib/agent/dates";
-import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { getAgentStore } from "@/lib/agent/store";
+import { loadAdminFwcViews } from "@/lib/fwc/service";
 import type { Engagement } from "@/lib/types";
 
 export async function AdminPermitPanel({ engagement }: { engagement: Engagement }) {
@@ -32,6 +34,8 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
     : null;
   const agents = (await store.listAgents()).filter((agent) => agent.status === "active");
   const portalOn = agentPortalEnabled();
+  const fwcOn = fwcMatchEnabled();
+  const fwcViews = fwcOn ? await loadAdminFwcViews(engagement.id) : [];
 
   return (
     <section className="surface-card">
@@ -113,6 +117,33 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 </form>
                 </div>
               </div>
+            ) : null}
+            {fwcOn && permit.status === "active" ? (
+              <AdminFwcPermit
+                permitId={permit.id}
+                engagementId={engagement.id}
+                permitNumber={permit.permitNumber}
+                view={
+                  fwcViews.find((row) => row.permitId === permit.id) ?? {
+                    permitId: permit.id,
+                    checkVersion: 1,
+                    recheckRequested: false,
+                    lastSuccessAt: null,
+                    lastErrorAt: null,
+                    lastErrorResult: null,
+                    lastGood: null,
+                    confirmedAt: null,
+                    missing: true,
+                    stale: false,
+                    failedLookup: false,
+                    warnings: [],
+                    cannotCheck: [],
+                    amendmentChoices: [],
+                    suggestedAgent: null,
+                    suggestionNote: null,
+                  }
+                }
+              />
             ) : null}
           </li>
         ))}

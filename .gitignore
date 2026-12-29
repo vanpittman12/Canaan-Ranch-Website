@@ -41,6 +41,7 @@ yarn-error.log*
 # local engagement store
 /data/engagements.json
 /data/agent-portal.json
+/data/fwc-match.json
 /data/uploads/*
 !/data/uploads/.gitkeep
 

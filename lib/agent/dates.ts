@@ -40,3 +40,11 @@ export function formatEastern(iso: string) {
     timeStyle: "short",
   }).format(new Date(iso)) + " ET";
 }
+
+export function formatMountain(iso: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(iso)) + " MT";
+}

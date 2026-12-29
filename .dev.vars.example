@@ -29,6 +29,8 @@ APP_URL=http://localhost:3000
 # Agent portal / QuickBooks. Keep flags false unless testing the new flow.
 # QBO_SETUP_ENABLED=false
 # AGENT_PORTAL_ENABLED=false
+# FWC_MATCH_ENABLED=false
+# FWC_SYNC_TOKEN=
 # QBO_ENVIRONMENT=mock
 # QBO_CLIENT_ID=
 # QBO_CLIENT_SECRET=

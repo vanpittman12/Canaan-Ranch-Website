@@ -9,6 +9,7 @@ export type AgentRecord = {
   invitedAt: string | null;
   deactivatedAt: string | null;
   createdAt: string;
+  fwcAgentGta: string | null;
 };
 export type DeliveryStatus = "submitted" | "corrected" | "voided";
 export type InvoiceStatus =

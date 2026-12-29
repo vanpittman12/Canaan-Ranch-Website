@@ -169,6 +169,10 @@ async function loadMemoryFromDisk() {
   try {
     const raw = await readFile(dataPath(), "utf8");
     memory = { ...emptyMemory(), ...(JSON.parse(raw) as MemoryData) };
+    memory.agents = memory.agents.map((row) => ({
+      ...row,
+      fwcAgentGta: row.fwcAgentGta ?? null,
+    }));
     memory.deliveries = memory.deliveries.map((row) => ({
       ...row,
       invoiceDesired: row.invoiceDesired ?? (row.status === "voided" ? "none" : row.invoiceStatus === "created" ? "none" : "create"),
@@ -205,15 +209,15 @@ function defaultSettings(engagementId: string): DeliverySettings {
 export function createMemoryAgentStore(): AgentStore {
   return {
     async listAgents() {
-      return memory.agents.map((row) => ({ ...row }));
+      return memory.agents.map((row) => ({ ...row, fwcAgentGta: row.fwcAgentGta ?? null }));
     },
     async getAgent(id) {
       const row = memory.agents.find((item) => item.id === id);
-      return row ? { ...row } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
     },
     async getAgentByEmail(email) {
       const row = memory.agents.find((item) => item.email === email);
-      return row ? { ...row } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
     },
     async saveAgent(agent) {
       await withMemoryLock(async () => {
@@ -718,6 +722,7 @@ function agentFromDb(row: Record<string, unknown>): AgentRecord {
     invitedAt: row.invited_at ? String(row.invited_at) : null,
     deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : null,
     createdAt: String(row.created_at),
+    fwcAgentGta: row.fwc_agent_gta ? String(row.fwc_agent_gta) : null,
   };
 }
 
@@ -812,6 +817,11 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         // Column already exists on databases created from the current schema.
       }
     }
+    try {
+      await db.prepare(`ALTER TABLE agents ADD COLUMN fwc_agent_gta TEXT`).run();
+    } catch {
+      // Column already exists on databases created from the current schema.
+    }
     d1SchemaReady.add(db);
   };
 
@@ -836,9 +846,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       try {
         await db
           .prepare(
-            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at`,
+            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at, fwc_agent_gta)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at, fwc_agent_gta=excluded.fwc_agent_gta`,
           )
           .bind(
             agent.id,
@@ -849,6 +859,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             agent.invitedAt,
             agent.deactivatedAt,
             agent.createdAt,
+            agent.fwcAgentGta,
           )
           .run();
       } catch (error) {
