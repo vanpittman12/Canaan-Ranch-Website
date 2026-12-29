@@ -22,6 +22,7 @@ import {
   addPermit,
   correctDelivery,
   createInvoiceForDelivery,
+  lookupQboCustomer,
   retryDueInvoices,
   submitDelivery,
   voidDelivery,
@@ -451,5 +452,211 @@ describe("QBO fault table on real local D1", () => {
     } finally {
       console.info = originalInfo;
     }
+  });
+
+  it("accepts a taxed QuickBooks total and updates a date-only correction", async () => {
+    const { permit } = await seedPermit();
+    getQboMockState().salesTaxRate = 0.06;
+    const delivery = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: qboMockFetch() },
+    });
+    const created = await store.getDelivery(delivery.id);
+    expect(created?.invoiceStatus).toBe("created");
+    expect(created?.invoiceTotal).toBe(6360);
+    expect(liveInvoices()[0].TotalAmt).toBe(6360);
+
+    await correctDelivery({
+      deliveryId: delivery.id,
+      adults: 2,
+      juveniles: 0,
+      deliveryDate: "2026-02-01",
+      reason: "taxed",
+      store,
+      http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
+    });
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("created");
+    expect(liveInvoices()).toHaveLength(1);
+    expect(liveInvoices()[0].TotalAmt).toBe(12720);
+
+    await correctDelivery({
+      deliveryId: delivery.id,
+      adults: 2,
+      juveniles: 0,
+      deliveryDate: "2026-02-02",
+      reason: "date only",
+      store,
+      http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
+    });
+    expect(liveInvoices()[0].TxnDate).toBe("2026-02-02");
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("created");
+  });
+
+  it("rejects a non-digit QuickBooks customer id", async () => {
+    await seedPermit();
+    await expect(lookupQboCustomer("12ab", store, { fetch: qboMockFetch() })).rejects.toThrow(/digits/);
+  });
+
+  it("recovers from token refresh failure, 429, malformed JSON, DocNumber lookup faults, and a D1 write failure", async () => {
+    const { permit } = await seedPermit();
+    const connection = await store.getQboConnection();
+    await store.saveQboConnection({ ...connection!, accessExpiresAt: Date.now() - 1 });
+    const refreshFail = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("tokens/bearer") || String(input).includes("/oauth2/")) {
+        return new Response("refresh failed", { status: 503 });
+      }
+      return qboMockFetch()(input, init);
+    }) as typeof fetch;
+    const refreshDelivery = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: refreshFail },
+    });
+    expect((await store.getDelivery(refreshDelivery.id))?.invoiceStatus).toBe("failed");
+    await store.saveQboConnection({
+      ...(await store.getQboConnection())!,
+      status: "connected",
+      accessExpiresAt: Date.now() + 3600_000,
+    });
+    await forceRetry(refreshDelivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(refreshDelivery.id))?.invoiceStatus).toBe("created");
+
+    const rateLimited = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/invoice") && (init?.method ?? "GET") === "POST") {
+        return new Response("slow down", { status: 429 });
+      }
+      return qboMockFetch()(input, init);
+    }) as typeof fetch;
+    const limited = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: rateLimited },
+    });
+    expect((await store.getDelivery(limited.id))?.invoiceStatus).toBe("failed");
+    await forceRetry(limited.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(limited.id))?.invoiceStatus).toBe("created");
+
+    const malformed = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/invoice") && (init?.method ?? "GET") === "POST") {
+        return new Response("{not-json", { status: 200 });
+      }
+      return qboMockFetch()(input, init);
+    }) as typeof fetch;
+    const broken = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: malformed },
+    });
+    expect((await store.getDelivery(broken.id))?.invoiceStatus).toBe("failed");
+    await forceRetry(broken.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect(liveInvoices().filter((row) => row.DocNumber?.includes(broken.id.replace(/-/g, "").slice(0, 12))).length).toBeLessThanOrEqual(1);
+
+    const lookupFail = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/query") && String(input).includes("DocNumber")) {
+        return new Response("unavailable", { status: 503 });
+      }
+      return qboMockFetch()(input, init);
+    }) as typeof fetch;
+    const created = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: qboMockFetch() },
+    });
+    await store.saveDelivery({
+      ...(await store.getDelivery(created.id))!,
+      invoiceId: null,
+      invoiceDesired: "update",
+      invoiceStatus: "pending",
+      invoiceNextRetryAt: Date.now() - 1,
+      adults: 2,
+      adultAmount: 12000,
+      totalAmount: 12000,
+      status: "corrected",
+      rowVersion: ((await store.getDelivery(created.id))?.rowVersion ?? 1) + 1,
+    });
+    await createInvoiceForDelivery(created.id, { store, http: { fetch: lookupFail }, notify: false });
+    expect((await store.getDelivery(created.id))?.invoiceDesired).toBe("update");
+    await forceRetry(created.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    const corrected = await store.getDelivery(created.id);
+    expect(liveInvoices().find((row) => row.Id === corrected?.invoiceId)?.TotalAmt).toBe(12000);
+
+    await store.saveDelivery({
+      ...(await store.getDelivery(created.id))!,
+      invoiceId: null,
+      status: "voided",
+      invoiceDesired: "void",
+      invoiceStatus: "pending",
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await createInvoiceForDelivery(created.id, { store, http: { fetch: lookupFail }, notify: false });
+    expect((await store.getDelivery(created.id))?.invoiceDesired).toBe("void");
+    await forceRetry(created.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(created.id))?.invoiceStatus).toBe("voided");
+
+    let failWrite = true;
+    const wrapped: AgentStore = {
+      ...store,
+      saveInvoiceResult: async (delivery, lockOwner) => {
+        if (failWrite && delivery.invoiceStatus === "created") {
+          failWrite = false;
+          throw new Error("D1 write failed");
+        }
+        return store.saveInvoiceResult(delivery, lockOwner);
+      },
+    };
+    const written = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store: wrapped,
+      http: { fetch: qboMockFetch() },
+    });
+    await forceRetry(written.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    const final = await store.getDelivery(written.id);
+    expect(final?.invoiceStatus).toBe("created");
+    expect(liveInvoices().filter((row) => row.DocNumber === final?.invoiceDocNumber)).toHaveLength(1);
   });
 });

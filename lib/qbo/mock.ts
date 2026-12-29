@@ -10,6 +10,7 @@ export type MockInvoice = {
   EmailStatus: string;
   TotalAmt: number;
   Balance: number;
+  TxnDate?: string;
   CustomerRef: { value: string; name?: string };
   Line: unknown[];
   voided: boolean;
@@ -34,6 +35,7 @@ export type QboMockState = {
   requests: Map<string, RequestRecord>;
   failNextCreate: boolean;
   timeoutAfterCreate: boolean;
+  salesTaxRate: number;
   refreshCount: number;
   lastRefreshToken: string | null;
   revoked: boolean;
@@ -52,6 +54,7 @@ export function createQboMockState(): QboMockState {
     requests: new Map(),
     failNextCreate: false,
     timeoutAfterCreate: false,
+    salesTaxRate: 0,
     refreshCount: 0,
     lastRefreshToken: "mock-refresh-token",
     revoked: false,
@@ -159,11 +162,13 @@ export async function handleQboMockRequest(
       SyncToken?: string;
       DocNumber?: string;
       PrivateNote?: string;
+      TxnDate?: string;
       CustomerRef: { value: string };
       Line: Array<{ Amount: number }>;
       EmailStatus?: string;
       sparse?: boolean;
     };
+    const taxed = (amount: number) => Math.round(amount * (1 + state.salesTaxRate) * 100) / 100;
     if (body.Id) {
       const invoice = state.invoices.find((row) => row.Id === body.Id);
       if (!invoice) {
@@ -177,7 +182,9 @@ export async function handleQboMockRequest(
       }
       invoice.Line = body.Line ?? invoice.Line;
       invoice.PrivateNote = body.PrivateNote ?? invoice.PrivateNote;
-      invoice.TotalAmt = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+      invoice.TxnDate = body.TxnDate ?? invoice.TxnDate;
+      const lineTotal = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+      invoice.TotalAmt = taxed(lineTotal);
       invoice.Balance = invoice.TotalAmt;
       invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
       const payload = { Invoice: invoice };
@@ -186,12 +193,13 @@ export async function handleQboMockRequest(
       }
       return json(200, payload);
     }
-    const total = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+    const total = taxed((body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0));
     const invoice: MockInvoice = {
       Id: String(state.nextId++),
       SyncToken: "0",
       DocNumber: body.DocNumber || String(1000 + state.nextId),
       PrivateNote: body.PrivateNote ?? "",
+      TxnDate: body.TxnDate,
       EmailStatus: body.EmailStatus || "NotSet",
       TotalAmt: total,
       Balance: total,

@@ -15,6 +15,13 @@ import type { QboConnectionRecord } from "../agent/types";
 
 export type QboHttp = { fetch: typeof fetch };
 
+export type QboInvoiceLine = {
+  Amount?: number;
+  DetailType?: string;
+  Description?: string;
+  SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
+};
+
 export type QboInvoice = {
   Id: string;
   SyncToken: string;
@@ -23,6 +30,8 @@ export type QboInvoice = {
   TotalAmt?: number;
   Balance?: number;
   PrivateNote?: string;
+  TxnDate?: string;
+  Line?: QboInvoiceLine[];
 };
 
 export class QboRequestError extends Error {
@@ -336,7 +345,10 @@ export async function qboReadCustomer(
   customerId: string,
   http: QboHttp = defaultHttp(),
 ) {
-  const path = `/v3/company/${connection.realmId}/customer/${customerId}?minorversion=${QBO_MINOR_VERSION}`;
+  if (!/^\d+$/.test(customerId)) {
+    throw new Error("QuickBooks customer id must be digits.");
+  }
+  const path = `/v3/company/${connection.realmId}/customer/${encodeURIComponent(customerId)}?minorversion=${QBO_MINOR_VERSION}`;
   const response = await apiFetch(connection, path, { method: "GET" }, accessToken, http);
   const body = await response.text();
   if (!response.ok) {

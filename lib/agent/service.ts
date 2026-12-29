@@ -643,8 +643,85 @@ function invoiceRequestIdFor(delivery: DeliveryRecord) {
   return `v${delivery.rowVersion}${delivery.invoiceRequestId}`.slice(0, 50);
 }
 
-function invoiceAmountsMatch(invoice: { TotalAmt?: number }, delivery: DeliveryRecord) {
-  return invoice.TotalAmt == null || Number(invoice.TotalAmt) === delivery.totalAmount;
+function invoiceLineTotal(invoice: { Line?: Array<{ Amount?: number; DetailType?: string }> }) {
+  return (invoice.Line ?? [])
+    .filter((line) => !line.DetailType || line.DetailType === "SalesItemLineDetail")
+    .reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+}
+
+function invoiceLinesMatch(
+  invoice: {
+    Line?: Array<{
+      Amount?: number;
+      DetailType?: string;
+      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
+    }>;
+  },
+  delivery: DeliveryRecord,
+) {
+  const lines = (invoice.Line ?? []).filter(
+    (line) => !line.DetailType || line.DetailType === "SalesItemLineDetail",
+  );
+  const expected = [];
+  if (delivery.adults > 0) {
+    expected.push({ amount: delivery.adultAmount, qty: delivery.adults, rate: delivery.adultRate });
+  }
+  if (delivery.juveniles > 0) {
+    expected.push({
+      amount: delivery.juvenileAmount,
+      qty: delivery.juveniles,
+      rate: delivery.juvenileRate,
+    });
+  }
+  if (lines.length !== expected.length) {
+    return false;
+  }
+  return expected.every((want, index) => {
+    const line = lines[index];
+    return (
+      Number(line.Amount) === want.amount &&
+      Number(line.SalesItemLineDetail?.Qty) === want.qty &&
+      Number(line.SalesItemLineDetail?.UnitPrice) === want.rate
+    );
+  });
+}
+
+function invoiceNeedsUpdate(
+  invoice: {
+    TxnDate?: string;
+    PrivateNote?: string;
+    Line?: Array<{
+      Amount?: number;
+      DetailType?: string;
+      SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
+    }>;
+  },
+  delivery: DeliveryRecord,
+  engagement: Engagement,
+) {
+  const note = `Canaan Preserve ${engagement.reference} permit ${delivery.permitNumber} delivery ${delivery.id}`;
+  return (
+    invoice.TxnDate !== delivery.deliveryDate ||
+    (invoice.PrivateNote != null && invoice.PrivateNote !== note) ||
+    !invoiceLinesMatch(invoice, delivery)
+  );
+}
+
+async function noteInvoiceTax(
+  store: AgentStore,
+  delivery: DeliveryRecord,
+  engagement: Engagement,
+  invoice: { TotalAmt?: number; DocNumber?: string; Id: string },
+) {
+  if (invoice.TotalAmt == null || Number(invoice.TotalAmt) === delivery.totalAmount) {
+    return;
+  }
+  if (await store.claimAlert(`invoice-tax-${delivery.id}`, new Date().toISOString())) {
+    await notifyVanProblem(
+      `QuickBooks invoice total includes tax — ${engagement.reference}`,
+      `Invoice ${invoice.DocNumber ?? invoice.Id} total is $${Number(invoice.TotalAmt).toLocaleString("en-US")}, which differs from the delivery line total $${delivery.totalAmount.toLocaleString("en-US")}. QuickBooks may have added sales tax. The invoice lines were left as recorded.`,
+    );
+  }
 }
 
 function invoiceDocNumber(delivery: DeliveryRecord) {
@@ -699,7 +776,7 @@ async function findInvoiceByDocNumber(
   docNumber: string,
   http: QboHttp,
 ) {
-  const queried = await qboQuery<{ QueryResponse?: { Invoice?: Array<{ Id: string; SyncToken: string; DocNumber?: string; EmailStatus?: string; Balance?: number; TotalAmt?: number }> } }>(
+  const queried = await qboQuery<{ QueryResponse?: { Invoice?: Array<{ Id: string; SyncToken: string; DocNumber?: string; EmailStatus?: string; Balance?: number; TotalAmt?: number; TxnDate?: string; PrivateNote?: string; Line?: Array<{ Amount?: number; DetailType?: string; SalesItemLineDetail?: { Qty?: number; UnitPrice?: number } }> }> } }>(
     connection,
     accessToken,
     `SELECT * FROM Invoice WHERE DocNumber = '${docNumber}'`,
@@ -803,6 +880,7 @@ export async function createInvoiceForDelivery(
       return db.getDelivery(delivery.id);
     }
     await db.clearAlert(`invoice-${delivery.id}`);
+    await noteInvoiceTax(db, delivery, engagement, invoice);
     if (options?.notify !== false) {
       await notifyVanInvoiceReady({
         reference: engagement.reference,
@@ -810,7 +888,7 @@ export async function createInvoiceForDelivery(
         permitNumber: delivery.permitNumber,
         adults: delivery.adults,
         juveniles: delivery.juveniles,
-        total: delivery.totalAmount,
+        total: next.invoiceTotal ?? delivery.totalAmount,
         invoiceUrl: next.invoiceUrl,
         invoiceNumber: next.invoiceDocNumber,
       });
@@ -989,7 +1067,7 @@ async function settleUpdatedInvoice(
         );
       }
       return saved;
-    } else if (!invoiceAmountsMatch(invoice, delivery)) {
+    } else if (invoiceNeedsUpdate(invoice, delivery, engagement)) {
       invoice = await qboUpdateInvoice(
         connection,
         accessToken,
@@ -1003,9 +1081,10 @@ async function settleUpdatedInvoice(
         http,
       );
     }
-    if (!invoiceAmountsMatch(invoice, delivery)) {
-      throw new Error("QuickBooks invoice amounts do not match the corrected delivery.");
+    if (!invoiceLinesMatch(invoice, delivery)) {
+      throw new Error("QuickBooks invoice lines do not match the corrected delivery.");
     }
+    await noteInvoiceTax(db, delivery, engagement, invoice);
     const latest = await db.getDelivery(delivery.id);
     if (!latest || latest.rowVersion !== delivery.rowVersion || latest.status === "voided") {
       await db.rememberInvoice(delivery.id, {

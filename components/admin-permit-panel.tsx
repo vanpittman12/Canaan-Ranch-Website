@@ -155,6 +155,9 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 </p>
                 <p className="mt-2">
                   Invoice {delivery.invoiceDocNumber ?? "—"} · {delivery.invoiceStatus}
+                  {delivery.invoiceTotal != null
+                    ? ` · QuickBooks total $${delivery.invoiceTotal.toLocaleString("en-US")}`
+                    : ""}
                   {delivery.invoiceUrl ? (
                     <>
                       {" "}

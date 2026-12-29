@@ -1,17 +1,21 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { connection } from "next/server";
 import { LegalPage } from "@/components/legal-page";
 import { brand } from "@/lib/brand";
+import { agentPortalEnabled } from "@/lib/feature-flags";
 import { PRIVACY_DESCRIPTION, pageShareMetadata } from "@/lib/site";
 
-export const dynamic = "force-static";
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Privacy",
   ...pageShareMetadata("/privacy", "Privacy", PRIVACY_DESCRIPTION),
 };
 
-export default function PrivacyPage() {
+export default async function PrivacyPage() {
+  await connection();
+  const portalOn = agentPortalEnabled();
   return (
     <LegalPage title="Privacy">
       <p>
@@ -28,18 +32,22 @@ export default function PrivacyPage() {
         about an unfinished reservation. Unfinished intake information is deleted after 90 days
         without activity.
       </p>
-      <p>
-        If Canaan Preserve assigns you as an authorized agent for an FWC permit, we store the
-        agent name and email so you can sign in with a single-use email link and record tortoise
-        deliveries. Agent accounts see only the permits assigned to that email. They do not see
-        buyer contact details or contract files.
-      </p>
-      <p>
-        When a delivery is accepted, Canaan Preserve creates an invoice in QuickBooks Online for
-        the buyer. That invoice includes the buyer name, permit number, Canaan Preserve reference,
-        tortoise counts, and amounts. QuickBooks is used for accounting. Canaan Preserve does not
-        email the invoice to the buyer from this site.
-      </p>
+      {portalOn ? (
+        <>
+          <p>
+            If Canaan Preserve assigns you as an authorized agent for an FWC permit, we store the
+            agent name and email so you can sign in with a single-use email link and record tortoise
+            deliveries. Agent accounts see only the permits assigned to that email. They do not see
+            buyer contact details or contract files.
+          </p>
+          <p>
+            When a delivery is accepted, Canaan Preserve creates an invoice in QuickBooks Online for
+            the buyer. That invoice includes the buyer name, permit number, Canaan Preserve reference,
+            tortoise counts, and amounts. QuickBooks is used for accounting. Canaan Preserve does not
+            email the invoice to the buyer from this site.
+          </p>
+        </>
+      ) : null}
       <p>
         Questions:{" "}
         <a className="text-forest underline underline-offset-2" href={`mailto:${brand.email}`}>
