@@ -25,3 +25,13 @@ APP_URL=http://localhost:3000
 # GMAIL_REFRESH_TOKEN=
 # GMAIL_USER=vpittman@beachparkcap.com
 # NOTIFY_NEW_ENGAGEMENT_TO=vpittman@beachparkcap.com
+
+# Agent portal / QuickBooks. Keep flags false unless testing the new flow.
+# QBO_SETUP_ENABLED=false
+# AGENT_PORTAL_ENABLED=false
+# QBO_ENVIRONMENT=mock
+# QBO_CLIENT_ID=
+# QBO_CLIENT_SECRET=
+# QBO_REDIRECT_URI=http://localhost:3000/api/qbo/callback
+# QBO_TOKEN_ENCRYPTION_KEY=
+# AGENT_DEV_SHOW_LINK=true

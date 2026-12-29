@@ -382,7 +382,45 @@ Workers Builds also needs those values as **build** variables/secrets if the Nex
 | `npm run preview` | Workerd (local) | Local D1 + R2 |
 | `npm run deploy` | Cloudflare Workers | Remote D1 + R2 |
 
+## Agent deliveries and QuickBooks invoices
+
+Both switches stay **off** in production `wrangler.jsonc` after merge:
+
+| Variable | Role |
+| --- | --- |
+| `QBO_SETUP_ENABLED` | Admin QuickBooks connect/status/disconnect, income item, and permit setup |
+| `AGENT_PORTAL_ENABLED` | Agent portal, invites, delivery submission, invoice creation, and the invoice-retry cron |
+
+With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work.
+
+Secrets (never commit values): `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, `QBO_TOKEN_ENCRYPTION_KEY`. Config: `QBO_ENVIRONMENT` (`mock` \| `sandbox` \| `production`), `QBO_REDIRECT_URI`.
+
+Register these Intuit redirect URIs:
+
+- Production: `https://canaanpreserve.com/api/qbo/callback`
+- Local: `http://localhost:3000/api/qbo/callback`
+- Preview Worker: `https://canaan-preserve-preview.<account>.workers.dev/api/qbo/callback` (or the preview `APP_URL` + `/api/qbo/callback`)
+
+Preview Worker (own D1, R2, and name; mock QuickBooks; production preview URLs stay disabled):
+
+```bash
+npx wrangler d1 create canaan-preserve-preview
+npx wrangler r2 bucket create canaan-preserve-preview-uploads
+# paste the printed database_id into wrangler.jsonc env.preview.d1_databases[0].database_id
+npx wrangler d1 migrations apply canaan-preserve-preview --remote --env preview
+npx wrangler secret put ADMIN_PASSWORD --env preview
+npx wrangler secret put ADMIN_SESSION_SECRET --env preview
+npx wrangler secret put QBO_TOKEN_ENCRYPTION_KEY --env preview
+npm run cf:build
+npx opennextjs-cloudflare deploy --env preview
+```
+
+Do not put live Gmail, DocuSign, or production QuickBooks secrets on the preview Worker.
+
+Sandbox opt-in (not run in this change): `QBO_SANDBOX_TEST=1 QBO_ENVIRONMENT=sandbox node scripts/qbo-sandbox-flow.mjs`
+
 ## Stack
+
 
 Next.js App Router, TypeScript, Tailwind CSS, Zod, pdf-lib, cookie-based admin session, OpenNext on Cloudflare Workers, D1, R2.
 

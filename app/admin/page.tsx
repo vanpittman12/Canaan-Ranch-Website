@@ -5,6 +5,7 @@ import { SiteHeader } from "@/components/site-header";
 import { StatusBadge } from "@/components/status-badge";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
+import { qboSetupEnabled } from "@/lib/feature-flags";
 import { listEngagements } from "@/lib/store";
 import { isAwaitingSellerSignature, reviewLedgerItems } from "@/lib/engagement";
 import {
@@ -90,6 +91,9 @@ export default async function AdminQueuePage({
             label="Hidden"
           />
           <FilterLink href="/admin/drafts" active={false} label="Unfinished intakes" />
+          {qboSetupEnabled() ? (
+            <FilterLink href="/admin/quickbooks" active={false} label="QuickBooks" />
+          ) : null}
         </div>
 
         <div className="mt-8 overflow-hidden rounded-[16px] border border-line bg-white">

@@ -1,0 +1,191 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { requireAdmin } from "@/app/actions/admin";
+import { qboSetupEnabled } from "@/lib/feature-flags";
+import {
+  AgentError,
+  addPermit,
+  correctDelivery,
+  disconnectQbo,
+  finishQboConnect,
+  invitePermit,
+  retryDueInvoices,
+  revokePermit,
+  saveDeliveryOverrides,
+  saveQboIncomeItem,
+  startQboConnect,
+  voidDelivery,
+  createInvoiceForDelivery,
+} from "@/lib/agent/service";
+import { qboEnvironment } from "@/lib/qbo/config";
+import { getAgentStore } from "@/lib/agent/store";
+
+export type AdminPortalState = { error?: string };
+
+function requireSetup() {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("QuickBooks and permit setup are switched off.");
+  }
+}
+
+export async function addEngagementPermit(
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requireSetup();
+    await addPermit({
+      engagementId,
+      permitNumber: String(formData.get("permitNumber") ?? ""),
+      agentName: String(formData.get("agentName") ?? ""),
+      agentEmail: String(formData.get("agentEmail") ?? ""),
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to add the permit." };
+  }
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  redirect(`/admin/engagements/${engagementId}`);
+}
+
+export async function inviteEngagementPermit(permitId: string, engagementId: string) {
+  await requireAdmin();
+  requireSetup();
+  await invitePermit(permitId);
+  revalidatePath(`/admin/engagements/${engagementId}`);
+}
+
+export async function revokeEngagementPermit(permitId: string, engagementId: string) {
+  await requireAdmin();
+  requireSetup();
+  await revokePermit(permitId);
+  revalidatePath(`/admin/engagements/${engagementId}`);
+}
+
+export async function saveEngagementOverrides(
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requireSetup();
+    await saveDeliveryOverrides(
+      engagementId,
+      formData.get("capacityOverride") === "on",
+      formData.get("expirationOverride") === "on",
+    );
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to save overrides." };
+  }
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  redirect(`/admin/engagements/${engagementId}`);
+}
+
+export async function correctAdminDelivery(
+  deliveryId: string,
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    await correctDelivery({
+      deliveryId,
+      adults: formData.get("adults"),
+      juveniles: formData.get("juveniles"),
+      deliveryDate: String(formData.get("deliveryDate") ?? ""),
+      reason: String(formData.get("reason") ?? ""),
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to correct the delivery." };
+  }
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  redirect(`/admin/engagements/${engagementId}`);
+}
+
+export async function voidAdminDelivery(
+  deliveryId: string,
+  engagementId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    await voidDelivery({
+      deliveryId,
+      reason: String(formData.get("reason") ?? ""),
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to void the delivery." };
+  }
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  redirect(`/admin/engagements/${engagementId}`);
+}
+
+export async function retryAdminInvoice(deliveryId: string, engagementId: string) {
+  await requireAdmin();
+  const store = await getAgentStore();
+  const delivery = await store.getDelivery(deliveryId);
+  if (delivery && (delivery.invoiceStatus === "failed" || delivery.invoiceStatus === "pending")) {
+    await store.saveDelivery({ ...delivery, invoiceStatus: "pending", invoiceNextRetryAt: Date.now() });
+  }
+  await createInvoiceForDelivery(deliveryId, { store, notify: true, force: true });
+  revalidatePath(`/admin/engagements/${engagementId}`);
+}
+
+export async function connectQuickBooks() {
+  await requireAdmin();
+  requireSetup();
+  redirect(await startQboConnect());
+}
+
+export async function connectMockQuickBooks() {
+  await requireAdmin();
+  requireSetup();
+  if (qboEnvironment() !== "mock") {
+    throw new AgentError("Mock connect is only available when QBO_ENVIRONMENT=mock.");
+  }
+  const authorize = await startQboConnect();
+  const state = new URL(authorize).searchParams.get("state") ?? "";
+  await finishQboConnect({ code: "mock-code", state, realmId: "mock-realm" });
+  revalidatePath("/admin/quickbooks");
+  redirect("/admin/quickbooks");
+}
+
+export async function disconnectQuickBooks() {
+  await requireAdmin();
+  requireSetup();
+  await disconnectQbo();
+  revalidatePath("/admin/quickbooks");
+  redirect("/admin/quickbooks");
+}
+
+export async function chooseIncomeItem(
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requireSetup();
+    const value = String(formData.get("item") ?? "");
+    const [id, ...nameParts] = value.split("|");
+    if (!id) {
+      return { error: "Choose an income item." };
+    }
+    await saveQboIncomeItem(id, nameParts.join("|") || id);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to save the item." };
+  }
+  revalidatePath("/admin/quickbooks");
+  redirect("/admin/quickbooks");
+}
+
+export async function retryFailedInvoices() {
+  await requireAdmin();
+  await retryDueInvoices();
+  revalidatePath("/admin/quickbooks");
+}

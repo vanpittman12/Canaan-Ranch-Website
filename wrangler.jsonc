@@ -30,7 +30,10 @@
     "CANAAN_WITNESS_NAME": "Canaan Witness",
     "CANAAN_WITNESS_EMAIL": "vpittman@bourne-partners.com",
     // TEMP Van test — remove when done
-    "CANAAN_BUYER_WITNESS_EMAIL": "vanpittman12@yahoo.com"
+    "CANAAN_BUYER_WITNESS_EMAIL": "vanpittman12@yahoo.com",
+    "QBO_SETUP_ENABLED": "false",
+    "AGENT_PORTAL_ENABLED": "false",
+    "QBO_ENVIRONMENT": "production"
   },
   "services": [
     {
@@ -52,7 +55,52 @@
       "binding": "UPLOADS",
       "bucket_name": "canaan-preserve-uploads"
     }
-  ]
+  ],
+  // Separate preview Worker. Bindings and vars are not inherited.
+  // Create D1/R2 first, then paste the preview database_id below.
+  "env": {
+    "preview": {
+      "name": "canaan-preserve-preview",
+      "workers_dev": true,
+      "preview_urls": false,
+      "triggers": {
+        "crons": ["*/15 * * * *"]
+      },
+      "vars": {
+        "STORAGE_ADAPTER": "cloudflare",
+        "DOCUSIGN_ENABLED": "false",
+        "DOCUSIGN_ACCOUNT_BASE_URI": "https://demo.docusign.net",
+        "DOCUSIGN_AUTH_SERVER": "https://account-d.docusign.com",
+        "APP_URL": "https://canaan-preserve-preview.workers.dev",
+        "CANAAN_WITNESS_NAME": "Canaan Witness",
+        "CANAAN_WITNESS_EMAIL": "vpittman@bourne-partners.com",
+        "QBO_SETUP_ENABLED": "true",
+        "AGENT_PORTAL_ENABLED": "true",
+        "QBO_ENVIRONMENT": "mock",
+        "AGENT_DEV_SHOW_LINK": "true"
+      },
+      "services": [
+        {
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "canaan-preserve-preview"
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "ENGAGEMENTS",
+          "database_name": "canaan-preserve-preview",
+          "database_id": "00000000-0000-4000-8000-previewd1id00",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "UPLOADS",
+          "bucket_name": "canaan-preserve-preview-uploads"
+        }
+      ]
+    }
+  }
   // After the first successful deploy, attach canaanpreserve.com from the
   // Cloudflare dashboard (Workers → canaan-preserve → Settings → Domains &
   // Routes → Add → Custom Domain). Optionally uncomment:

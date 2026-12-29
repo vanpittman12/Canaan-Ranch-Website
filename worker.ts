@@ -13,11 +13,17 @@ import {
   DOCUSIGN_POLL_PATH,
   INTAKE_DRAFT_SWEEP_LABEL,
   INTAKE_DRAFT_SWEEP_PATH,
+  AGENT_INVOICE_RETRY_LABEL,
+  AGENT_INVOICE_RETRY_PATH,
   cronAuthToken,
 } from "./lib/cron-auth";
 import { isPlausibleServerActionId } from "./lib/server-action-id";
 
-type Env = { ADMIN_SESSION_SECRET?: string; APP_URL?: string } & Record<string, unknown>;
+type Env = {
+  ADMIN_SESSION_SECRET?: string;
+  APP_URL?: string;
+  AGENT_PORTAL_ENABLED?: string;
+} & Record<string, unknown>;
 type Ctx = { waitUntil(promise: Promise<unknown>): void; passThroughOnException(): void };
 
 /**
@@ -121,7 +127,7 @@ export default {
       return;
     }
     // Independent jobs: one failing must not stop the other.
-    await Promise.allSettled([
+    const jobs = [
       runCronJob("docusign-poll", DOCUSIGN_POLL_PATH, undefined, event, env, ctx, secret),
       runCronJob(
         "intake-draft-sweep",
@@ -132,7 +138,21 @@ export default {
         ctx,
         secret,
       ),
-    ]);
+    ];
+    if (env.AGENT_PORTAL_ENABLED?.trim().toLowerCase() === "true") {
+      jobs.push(
+        runCronJob(
+          "agent-invoice-retry",
+          AGENT_INVOICE_RETRY_PATH,
+          AGENT_INVOICE_RETRY_LABEL,
+          event,
+          env,
+          ctx,
+          secret,
+        ),
+      );
+    }
+    await Promise.allSettled(jobs);
   },
 };
 

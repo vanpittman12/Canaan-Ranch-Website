@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
 import { DocumentDesk } from "@/components/document-desk";
+import { AdminPermitPanel } from "@/components/admin-permit-panel";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
 import { MarkDeclinedForm } from "@/components/mark-declined-form";
 import { RateOverrideForm } from "@/components/rate-override-form";
@@ -196,6 +197,8 @@ export default async function AdminEngagementPage({
                 </Link>
               </div>
             </section>
+
+            <AdminPermitPanel engagement={engagement} />
 
             <ReservationLetterForm engagement={engagement} />
 
