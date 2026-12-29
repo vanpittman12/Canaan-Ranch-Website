@@ -59,6 +59,7 @@ export default async function AgentPermitPage({
         ) : null}
         <div className="mt-8">
           <AgentDeliveryForm
+            key={saved === "1" ? `saved-${deliveries.length}` : "new"}
             permitId={permit.id}
             open={engagement.status === "executed" && !engagement.archivedAt}
           />

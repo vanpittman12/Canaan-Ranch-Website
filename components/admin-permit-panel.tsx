@@ -8,6 +8,7 @@ import {
   voidAdminDelivery,
 } from "@/app/actions/qbo-admin";
 import { AdminPortalForm } from "@/components/admin-portal-form";
+import { formatEastern } from "@/lib/agent/dates";
 import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { getAgentStore } from "@/lib/agent/store";
 import type { Engagement } from "@/lib/types";
@@ -116,13 +117,13 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                   {delivery.deliveryDate} · permit {delivery.permitNumber} · {delivery.status}
                 </p>
                 <p className="text-muted">
-                  {delivery.adults} adults at ${delivery.adultRate.toLocaleString("en-US")} ·{" "}
-                  {delivery.juveniles} juveniles at ${delivery.juvenileRate.toLocaleString("en-US")} ·
+                  {delivery.adults} adult{delivery.adults === 1 ? "" : "s"} at ${delivery.adultRate.toLocaleString("en-US")} ·{" "}
+                  {delivery.juveniles} juvenile{delivery.juveniles === 1 ? "" : "s"} at ${delivery.juvenileRate.toLocaleString("en-US")} ·
                   total ${delivery.totalAmount.toLocaleString("en-US")}
                 </p>
                 <p className="text-muted">
                   Submitted by {delivery.submittedByName} ({delivery.submittedByEmail}) at{" "}
-                  {new Date(delivery.submittedAt).toLocaleString("en-US")}
+                  {formatEastern(delivery.submittedAt)}
                 </p>
                 <p className="mt-2">
                   Invoice {delivery.invoiceDocNumber ?? "—"} · {delivery.invoiceStatus}
@@ -139,7 +140,9 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 {delivery.invoiceError ? (
                   <p className="mt-1 text-terracotta">{delivery.invoiceError}</p>
                 ) : null}
-                {delivery.invoiceStatus === "failed" || delivery.invoiceStatus === "pending" ? (
+                {delivery.invoiceStatus === "failed" ||
+                delivery.invoiceStatus === "pending" ||
+                delivery.invoiceStatus === "creating" ? (
                   <form action={retryAdminInvoice.bind(null, delivery.id, engagement.id)} className="mt-3">
                     <button className="btn-secondary" type="submit">
                       Retry invoice
@@ -153,32 +156,63 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                       className="space-y-2"
                     >
                       <p className="font-medium">Correct</p>
-                      <input
-                        className="field-control"
-                        type="date"
-                        name="deliveryDate"
-                        defaultValue={delivery.deliveryDate}
-                        required
-                      />
-                      <input
-                        className="field-control"
-                        type="number"
-                        name="adults"
-                        min={0}
-                        step={1}
-                        defaultValue={delivery.adults}
-                        required
-                      />
-                      <input
-                        className="field-control"
-                        type="number"
-                        name="juveniles"
-                        min={0}
-                        step={1}
-                        defaultValue={delivery.juveniles}
-                        required
-                      />
-                      <input className="field-control" name="reason" placeholder="Reason" required />
+                      <label className="block" htmlFor={`correct-date-${delivery.id}`}>
+                        <span className="type-label">Delivery date</span>
+                        <input
+                          id={`correct-date-${delivery.id}`}
+                          className="field-control"
+                          type="date"
+                          name="deliveryDate"
+                          defaultValue={delivery.deliveryDate}
+                          required
+                        />
+                      </label>
+                      <label className="block" htmlFor={`correct-adults-${delivery.id}`}>
+                        <span className="type-label">Adults accepted</span>
+                        <input
+                          id={`correct-adults-${delivery.id}`}
+                          className="field-control"
+                          type="number"
+                          name="adults"
+                          min={0}
+                          step={1}
+                          defaultValue={delivery.adults}
+                          required
+                        />
+                      </label>
+                      <label className="block" htmlFor={`correct-juveniles-${delivery.id}`}>
+                        <span className="type-label">Juveniles accepted</span>
+                        <input
+                          id={`correct-juveniles-${delivery.id}`}
+                          className="field-control"
+                          type="number"
+                          name="juveniles"
+                          min={0}
+                          step={1}
+                          defaultValue={delivery.juveniles}
+                          required
+                        />
+                      </label>
+                      <label className="block" htmlFor={`correct-reason-${delivery.id}`}>
+                        <span className="type-label">Reason</span>
+                        <input
+                          id={`correct-reason-${delivery.id}`}
+                          className="field-control"
+                          name="reason"
+                          required
+                        />
+                      </label>
+                      <fieldset className="space-y-1">
+                        <legend className="type-label">Has this invoice already been sent to the buyer?</legend>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input type="radio" name="invoiceAlreadySent" value="no" required />
+                          No, it has not been sent
+                        </label>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input type="radio" name="invoiceAlreadySent" value="yes" required />
+                          Yes, already sent
+                        </label>
+                      </fieldset>
                       <button className="btn-secondary" type="submit">
                         Save correction
                       </button>
@@ -188,7 +222,26 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                       className="space-y-2"
                     >
                       <p className="font-medium">Void</p>
-                      <input className="field-control" name="reason" placeholder="Reason" required />
+                      <label className="block" htmlFor={`void-reason-${delivery.id}`}>
+                        <span className="type-label">Reason</span>
+                        <input
+                          id={`void-reason-${delivery.id}`}
+                          className="field-control"
+                          name="reason"
+                          required
+                        />
+                      </label>
+                      <fieldset className="space-y-1">
+                        <legend className="type-label">Has this invoice already been sent to the buyer?</legend>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input type="radio" name="invoiceAlreadySent" value="no" required />
+                          No, it has not been sent
+                        </label>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input type="radio" name="invoiceAlreadySent" value="yes" required />
+                          Yes, already sent
+                        </label>
+                      </fieldset>
                       <button className="btn-danger" type="submit">
                         Void delivery
                       </button>

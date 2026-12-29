@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
-import { qboSetupEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import {
   AgentError,
   addPermit,
@@ -28,6 +28,18 @@ function requireSetup() {
   if (!qboSetupEnabled()) {
     throw new AgentError("QuickBooks and permit setup are switched off.");
   }
+}
+
+function requirePortal() {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
+}
+
+async function adminSessionKey() {
+  const { cookies } = await import("next/headers");
+  const { ADMIN_COOKIE } = await import("@/lib/auth");
+  return (await cookies()).get(ADMIN_COOKIE)?.value ?? "";
 }
 
 export async function addEngagementPermit(
@@ -93,12 +105,18 @@ export async function correctAdminDelivery(
 ): Promise<AdminPortalState> {
   await requireAdmin();
   try {
+    requirePortal();
+    const sent = String(formData.get("invoiceAlreadySent") ?? "");
+    if (sent !== "yes" && sent !== "no") {
+      return { error: "Say whether this invoice was already sent to the buyer." };
+    }
     await correctDelivery({
       deliveryId,
       adults: formData.get("adults"),
       juveniles: formData.get("juveniles"),
       deliveryDate: String(formData.get("deliveryDate") ?? ""),
       reason: String(formData.get("reason") ?? ""),
+      invoiceAlreadySent: sent === "yes",
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to correct the delivery." };
@@ -115,9 +133,15 @@ export async function voidAdminDelivery(
 ): Promise<AdminPortalState> {
   await requireAdmin();
   try {
+    requirePortal();
+    const sent = String(formData.get("invoiceAlreadySent") ?? "");
+    if (sent !== "yes" && sent !== "no") {
+      return { error: "Say whether this invoice was already sent to the buyer." };
+    }
     await voidDelivery({
       deliveryId,
       reason: String(formData.get("reason") ?? ""),
+      invoiceAlreadySent: sent === "yes",
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to void the delivery." };
@@ -128,19 +152,31 @@ export async function voidAdminDelivery(
 
 export async function retryAdminInvoice(deliveryId: string, engagementId: string) {
   await requireAdmin();
+  requirePortal();
   const store = await getAgentStore();
   const delivery = await store.getDelivery(deliveryId);
-  if (delivery && (delivery.invoiceStatus === "failed" || delivery.invoiceStatus === "pending")) {
-    await store.saveDelivery({ ...delivery, invoiceStatus: "pending", invoiceNextRetryAt: Date.now() });
+  if (
+    delivery &&
+    (delivery.invoiceStatus === "failed" ||
+      delivery.invoiceStatus === "pending" ||
+      delivery.invoiceStatus === "creating")
+  ) {
+    await store.saveDelivery({
+      ...delivery,
+      invoiceStatus: "pending",
+      invoiceNextRetryAt: Date.now(),
+      invoiceLockOwner: null,
+      invoiceLockUntil: null,
+    });
   }
-  await createInvoiceForDelivery(deliveryId, { store, notify: true, force: true });
+  await createInvoiceForDelivery(deliveryId, { store, notify: true });
   revalidatePath(`/admin/engagements/${engagementId}`);
 }
 
 export async function connectQuickBooks() {
   await requireAdmin();
   requireSetup();
-  redirect(await startQboConnect());
+  redirect(await startQboConnect(undefined, await adminSessionKey()));
 }
 
 export async function connectMockQuickBooks() {
@@ -149,9 +185,15 @@ export async function connectMockQuickBooks() {
   if (qboEnvironment() !== "mock") {
     throw new AgentError("Mock connect is only available when QBO_ENVIRONMENT=mock.");
   }
-  const authorize = await startQboConnect();
+  const session = await adminSessionKey();
+  const authorize = await startQboConnect(undefined, session);
   const state = new URL(authorize).searchParams.get("state") ?? "";
-  await finishQboConnect({ code: "mock-code", state, realmId: "mock-realm" });
+  await finishQboConnect({
+    code: "mock-code",
+    state,
+    realmId: "mock-realm",
+    adminSession: session,
+  });
   revalidatePath("/admin/quickbooks");
   redirect("/admin/quickbooks");
 }
@@ -186,6 +228,7 @@ export async function chooseIncomeItem(
 
 export async function retryFailedInvoices() {
   await requireAdmin();
+  requirePortal();
   await retryDueInvoices();
   revalidatePath("/admin/quickbooks");
 }

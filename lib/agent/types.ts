@@ -54,6 +54,9 @@ export type DeliveryRecord = {
   invoiceNextRetryAt: number | null;
   invoiceAlerted: boolean;
   qboCustomerId: string | null;
+  invoiceLockOwner: string | null;
+  invoiceLockUntil: number | null;
+  qboRealmId: string | null;
 };
 
 export type DeliveryAuditRecord = {

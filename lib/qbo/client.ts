@@ -113,7 +113,7 @@ export async function revokeRefreshToken(refreshToken: string, http: QboHttp = d
   const creds = qboClientCredentials();
   const clientId = creds?.clientId ?? "mock-client";
   const clientSecret = creds?.clientSecret ?? "mock-secret";
-  await http.fetch(QBO_REVOKE_URL, {
+  const response = await http.fetch(QBO_REVOKE_URL, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -122,6 +122,9 @@ export async function revokeRefreshToken(refreshToken: string, http: QboHttp = d
     },
     body: JSON.stringify({ token: refreshToken }),
   });
+  if (!response.ok) {
+    throw new Error(`QuickBooks revoke failed (${response.status}).`);
+  }
 }
 
 export async function connectionFromTokenResponse(

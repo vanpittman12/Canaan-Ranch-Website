@@ -13,7 +13,7 @@ export function AgentDeliveryForm({ permitId, open }: { permitId: string; open: 
   const [adults, setAdults] = useState("0");
   const [juveniles, setJuveniles] = useState("0");
   const [note, setNote] = useState("");
-  const [nonce] = useState(() => crypto.randomUUID());
+  const [nonce, setNonce] = useState(() => crypto.randomUUID());
 
   if (!open) {
     return (
@@ -61,7 +61,14 @@ export function AgentDeliveryForm({ permitId, open }: { permitId: string; open: 
           <button className="btn-primary" type="submit" disabled={pending}>
             {pending ? "Submitting…" : "Submit delivery"}
           </button>
-          <button className="btn-secondary" type="button" onClick={() => setStep("form")}>
+          <button
+            className="btn-secondary"
+            type="button"
+            onClick={() => {
+              setNonce(crypto.randomUUID());
+              setStep("form");
+            }}
+          >
             Back
           </button>
         </div>

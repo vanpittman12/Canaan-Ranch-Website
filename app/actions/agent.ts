@@ -15,7 +15,8 @@ import {
   requestAgentSignInLink,
   submitDelivery,
 } from "@/lib/agent/service";
-import { AGENT_LINK_GENERIC_MESSAGE } from "@/lib/agent/notify";
+import { AGENT_LINK_GENERIC_MESSAGE, notifyAgentSignInLink } from "@/lib/agent/notify";
+import { canShowAgentDevLink } from "@/lib/agent/dev-link";
 import {
   clientKey,
   rateLimitStatus,
@@ -56,13 +57,12 @@ export async function requestAgentLink(
   }
   await recordRateLimitHit(ipKey, AGENT_LINK_RULE);
   await recordRateLimitHit(emailKey, AGENT_LINK_RULE);
-  const result = await requestAgentSignInLink(email);
+  const result = await requestAgentSignInLink(email, undefined, { send: false });
+  if (result.token) {
+    void notifyAgentSignInLink(email.trim().toLowerCase(), result.token);
+  }
   const state: AgentActionState = { message: result.message };
-  if (
-    result.token &&
-    process.env.NODE_ENV !== "production" &&
-    process.env.AGENT_DEV_SHOW_LINK === "true"
-  ) {
+  if (result.token && canShowAgentDevLink()) {
     state.message = `${result.message} Local test link: /agent/confirm?token=${result.token}`;
   }
   return state;
@@ -105,7 +105,7 @@ export async function submitAgentDelivery(
       adults: formData.get("adults"),
       juveniles: formData.get("juveniles"),
       note: String(formData.get("note") ?? ""),
-      submitNonce: String(formData.get("submitNonce") ?? crypto.randomUUID()),
+      submitNonce: String(formData.get("submitNonce") ?? ""),
     });
   } catch (error) {
     return { error: error instanceof AgentError ? error.message : "Unable to save the delivery." };

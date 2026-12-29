@@ -1,5 +1,6 @@
 import { brand } from "../brand";
-import { addOneYear, businessDateOnly } from "../money";
+import { assertDeliveryDate, engagementExpiration } from "./dates";
+import { escapeQboQueryValue, sanitizeCustomerDisplayName } from "../qbo/customer-name";
 import { getEngagement } from "../store";
 import type { Engagement } from "../types";
 import { agentPortalEnabled, qboSetupEnabled } from "../feature-flags";
@@ -54,12 +55,17 @@ function adultRate(engagement: Engagement) {
   return engagement.intake.perGtRate || brand.defaultPerGtRate;
 }
 
-export function snapshotAmounts(adults: number, juveniles: number, rate: number) {
+export function snapshotAmounts(
+  adults: number,
+  juveniles: number,
+  rate: number,
+  juvenileRate: number = brand.juvenileRate,
+) {
   const adultAmount = adults * rate;
-  const juvenileAmount = juveniles * brand.juvenileRate;
+  const juvenileAmount = juveniles * juvenileRate;
   return {
     adultRate: rate,
-    juvenileRate: brand.juvenileRate,
+    juvenileRate,
     adultAmount,
     juvenileAmount,
     totalAmount: adultAmount + juvenileAmount,
@@ -77,11 +83,11 @@ function parseCount(value: unknown, label: string) {
   return n;
 }
 
-function todayEastern(now = new Date()) {
-  return businessDateOnly(now.toISOString());
-}
-
-export async function requestAgentSignInLink(emailRaw: string, store?: AgentStore) {
+export async function requestAgentSignInLink(
+  emailRaw: string,
+  store?: AgentStore,
+  options?: { send?: boolean },
+) {
   const db = store ?? (await getAgentStore());
   const email = normalizeEmail(emailRaw);
   if (!isPlausibleEmail(email) || !agentPortalEnabled()) {
@@ -101,7 +107,9 @@ export async function requestAgentSignInLink(emailRaw: string, store?: AgentStor
     usedAt: null,
     createdAt: now,
   });
-  await notifyAgentSignInLink(email, token);
+  if (options?.send !== false) {
+    await notifyAgentSignInLink(email, token);
+  }
   return { message: AGENT_LINK_GENERIC_MESSAGE, token };
 }
 
@@ -286,11 +294,23 @@ export async function submitDelivery(input: {
     throw new AgentError("The agent portal is switched off.");
   }
   const db = input.store ?? (await getAgentStore());
-  const existing = await db.getDeliveryByNonce(input.submitNonce);
-  if (existing) {
-    return existing;
+  const nonce = input.submitNonce.trim();
+  if (!nonce) {
+    throw new AgentError("Missing delivery nonce.");
   }
   const permit = await requireAgentPermit(input.email, input.permitId, db);
+  const existing = await db.getDeliveryByNonce(nonce);
+  if (existing) {
+    const same =
+      existing.permitId === permit.id &&
+      existing.deliveryDate === input.deliveryDate &&
+      existing.adults === Number(input.adults) &&
+      existing.juveniles === Number(input.juveniles);
+    if (!same) {
+      throw new AgentError("This nonce was already used for a different delivery.");
+    }
+    return existing;
+  }
   const engagement = await getEngagement(permit.engagementId);
   if (!engagement) {
     throw new AgentError("Engagement not found.");
@@ -303,26 +323,15 @@ export async function submitDelivery(input: {
   if (adults + juveniles === 0) {
     throw new AgentError("Enter at least one adult or juvenile.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.deliveryDate)) {
-    throw new AgentError("Enter a valid delivery date.");
-  }
-  const today = todayEastern(input.now);
-  if (input.deliveryDate > today) {
-    throw new AgentError("Delivery date cannot be in the future.");
-  }
   const settings = await db.getSettings(engagement.id);
-  const expiration = engagement.effectiveDate ? addOneYear(engagement.effectiveDate) : null;
-  if (expiration && input.deliveryDate > expiration && !settings.expirationOverride) {
-    throw new AgentError("Delivery date is after the agreement expiration. Ask Canaan Preserve to override.");
-  }
-  await db.ensureCapacity(engagement.id, engagement.intake.tortoiseCount);
-  const reservedOk = await db.tryAddCapacity(
-    engagement.id,
-    adults + juveniles,
-    settings.capacityOverride,
-  );
-  if (!reservedOk) {
-    throw new AgentError("This delivery would exceed reserved capacity across all permits on the engagement.");
+  try {
+    assertDeliveryDate(input.deliveryDate, {
+      now: input.now,
+      expiration: engagementExpiration(engagement.effectiveDate),
+      expirationOverride: settings.expirationOverride,
+    });
+  } catch (error) {
+    throw new AgentError(error instanceof Error ? error.message : "Enter a valid delivery date.");
   }
   const amounts = snapshotAmounts(adults, juveniles, adultRate(engagement));
   const delivery: DeliveryRecord = {
@@ -339,7 +348,10 @@ export async function submitDelivery(input: {
     submittedAt: (input.now ?? new Date()).toISOString(),
     status: "submitted",
     ...amounts,
-    submitNonce: input.submitNonce,
+    submitNonce: nonce,
+    invoiceLockOwner: null,
+    invoiceLockUntil: null,
+    qboRealmId: null,
     invoiceRequestId: crypto.randomUUID().replace(/-/g, "").slice(0, 50),
     invoiceStatus: "pending",
     invoiceId: null,
@@ -355,10 +367,16 @@ export async function submitDelivery(input: {
     invoiceAlerted: false,
     qboCustomerId: null,
   };
-  const inserted = await db.insertDelivery(delivery);
+  const inserted = await db.recordDelivery(
+    delivery,
+    engagement.intake.tortoiseCount,
+    settings.capacityOverride,
+  );
+  if (inserted === "capacity") {
+    throw new AgentError("This delivery would exceed reserved capacity across all permits on the engagement.");
+  }
   if (inserted === "duplicate") {
-    await db.releaseCapacity(engagement.id, adults + juveniles);
-    const again = await db.getDeliveryByNonce(input.submitNonce);
+    const again = await db.getDeliveryByNonce(nonce);
     if (again) {
       return again;
     }
@@ -380,8 +398,10 @@ export async function submitDelivery(input: {
 
 function backoffMs(attempts: number) {
   const steps = [15, 30, 60, 120, 240, 480, 1440].map((minutes) => minutes * 60 * 1000);
-  return steps[Math.min(attempts, steps.length - 1)];
+  return steps[Math.min(Math.max(attempts - 1, 0), steps.length - 1)];
 }
+
+const INVOICE_LOCK_TTL_MS = 60_000;
 
 function invoiceIsLiveLocked(invoice: { EmailStatus?: string; Balance?: number; TotalAmt?: number }) {
   const sent = invoice.EmailStatus === "EmailSent";
@@ -460,19 +480,29 @@ async function matchOrCreateCustomer(
   accessToken: string,
   http: QboHttp,
 ) {
-  const mapped = await store.getCustomer(engagement.id);
+  const mapped = await store.getCustomer(engagement.id, connection.realmId);
   if (mapped && mapped.realmId === connection.realmId) {
     return mapped.customerId;
   }
-  const displayName = engagement.intake.buyerLegalName.replace(/[:\t\n]/g, " ").trim();
-  const queried = await qboQuery<{ QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string }> } }>(
+  const displayName = sanitizeCustomerDisplayName(
+    engagement.intake.buyerLegalName,
+    engagement.reference,
+  );
+  const queried = await qboQuery<{
+    QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string; PrimaryEmailAddr?: { Address?: string } }> };
+  }>(
     connection,
     accessToken,
-    `SELECT * FROM Customer WHERE DisplayName = '${displayName.replace(/'/g, "\\'")}'`,
+    `SELECT * FROM Customer WHERE DisplayName = '${escapeQboQueryValue(displayName)}'`,
     http,
   );
   const found = queried.QueryResponse?.Customer?.[0];
   if (found) {
+    const foundEmail = found.PrimaryEmailAddr?.Address?.trim().toLowerCase() ?? "";
+    const buyerEmail = engagement.intake.buyerEmail.trim().toLowerCase();
+    if (foundEmail && buyerEmail && foundEmail !== buyerEmail) {
+      throw new Error("A QuickBooks customer with this name belongs to a different buyer.");
+    }
     await store.saveCustomer({
       engagementId: engagement.id,
       realmId: connection.realmId,
@@ -501,7 +531,7 @@ async function matchOrCreateCustomer(
     const again = await qboQuery<{ QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string }> } }>(
       connection,
       accessToken,
-      `SELECT * FROM Customer WHERE DisplayName = '${displayName.replace(/'/g, "\\'")}'`,
+      `SELECT * FROM Customer WHERE DisplayName = '${escapeQboQueryValue(displayName)}'`,
       http,
     );
     const retry = again.QueryResponse?.Customer?.[0];
@@ -556,6 +586,7 @@ function invoicePayload(
   }
   return {
     DocNumber: invoiceDocNumber(delivery),
+    TxnDate: delivery.deliveryDate,
     PrivateNote: `Canaan Preserve ${engagement.reference} permit ${delivery.permitNumber} delivery ${delivery.id}`,
     CustomerRef: { value: customerId },
     EmailStatus: "NotSet",
@@ -582,22 +613,17 @@ export async function createInvoiceForDelivery(
   deliveryId: string,
   options?: { store?: AgentStore; http?: QboHttp; notify?: boolean; force?: boolean },
 ) {
-  if (!agentPortalEnabled() && !options?.force) {
+  if (!agentPortalEnabled()) {
     return null;
   }
   const db = options?.store ?? (await getAgentStore());
   const http = options?.http ?? defaultQboHttp();
-  const claimed = await db.claimInvoiceWork(deliveryId, Date.now());
-  const delivery = claimed ?? (await db.getDelivery(deliveryId));
-  if (!delivery) {
-    return null;
+  const lockOwner = crypto.randomUUID();
+  const claimed = await db.claimInvoiceWork(deliveryId, Date.now(), lockOwner, INVOICE_LOCK_TTL_MS);
+  if (!claimed) {
+    return db.getDelivery(deliveryId);
   }
-  if (!claimed && delivery.invoiceStatus === "created") {
-    return delivery;
-  }
-  if (!claimed && delivery.invoiceStatus !== "creating") {
-    return delivery;
-  }
+  const delivery = claimed;
   const engagement = await getEngagement(delivery.engagementId);
   if (!engagement) {
     return delivery;
@@ -609,9 +635,10 @@ export async function createInvoiceForDelivery(
     }
     const customerId = await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
     const docNumber = invoiceDocNumber(delivery);
-    let invoice = delivery.invoiceId
-      ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
-      : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    let invoice =
+      delivery.invoiceId && (!delivery.qboRealmId || delivery.qboRealmId === connection.realmId)
+        ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+        : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
     if (!invoice) {
       try {
         invoice = await qboCreateInvoice(
@@ -642,8 +669,12 @@ export async function createInvoiceForDelivery(
       invoiceAttempts: delivery.invoiceAttempts + 1,
       invoiceNextRetryAt: null,
       qboCustomerId: customerId,
+      qboRealmId: connection.realmId,
     };
-    await db.saveDelivery(next);
+    const saved = await db.saveInvoiceResult(next, lockOwner);
+    if (!saved) {
+      return db.getDelivery(delivery.id);
+    }
     await db.clearAlert(`invoice-${delivery.id}`);
     if (options?.notify !== false) {
       await notifyVanInvoiceReady({
@@ -668,7 +699,7 @@ export async function createInvoiceForDelivery(
       invoiceAttempts: attempts,
       invoiceNextRetryAt: Date.now() + backoffMs(attempts),
     };
-    await db.saveDelivery(failed);
+    await db.saveInvoiceResult(failed, lockOwner);
     if (await db.claimAlert(`invoice-${delivery.id}`, new Date().toISOString())) {
       await notifyVanProblem(
         `Invoice creation failed — ${engagement.reference}`,
@@ -688,7 +719,16 @@ export async function retryDueInvoices(store?: AgentStore, http?: QboHttp) {
   const db = store ?? (await getAgentStore());
   const due = await db.listDueInvoices(Date.now(), 10);
   for (const row of due) {
-    await createInvoiceForDelivery(row.id, { store: db, http, notify: true });
+    if (row.status === "voided") {
+      await syncInvoiceAfterChange(row, (await getEngagement(row.engagementId))!, db, http ?? defaultQboHttp(), "void", false);
+    } else if (row.status === "corrected" && row.invoiceId) {
+      const engagement = await getEngagement(row.engagementId);
+      if (engagement) {
+        await syncInvoiceAfterChange(row, engagement, db, http ?? defaultQboHttp(), "update", false);
+      }
+    } else {
+      await createInvoiceForDelivery(row.id, { store: db, http, notify: true });
+    }
   }
   const connection = await db.getQboConnection();
   if (connection?.status === "expired" || connection?.status === "revoked") {
@@ -710,10 +750,17 @@ export async function correctDelivery(input: {
   reason: string;
   store?: AgentStore;
   http?: QboHttp;
+  invoiceAlreadySent?: boolean;
 }) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
   const reason = input.reason.trim();
   if (!reason) {
     throw new AgentError("Enter a reason for the correction.");
+  }
+  if (typeof input.invoiceAlreadySent !== "boolean") {
+    throw new AgentError("Say whether this invoice was already sent to the buyer.");
   }
   const db = input.store ?? (await getAgentStore());
   const delivery = await db.getDelivery(input.deliveryId);
@@ -729,20 +776,16 @@ export async function correctDelivery(input: {
   if (!engagement) {
     throw new AgentError("Engagement not found.");
   }
-  const previousCount = delivery.adults + delivery.juveniles;
-  const nextCount = adults + juveniles;
-  const delta = nextCount - previousCount;
   const settings = await db.getSettings(engagement.id);
-  await db.ensureCapacity(engagement.id, engagement.intake.tortoiseCount);
-  if (delta > 0) {
-    const ok = await db.tryAddCapacity(engagement.id, delta, settings.capacityOverride);
-    if (!ok) {
-      throw new AgentError("This correction would exceed reserved capacity.");
-    }
-  } else if (delta < 0) {
-    await db.releaseCapacity(engagement.id, -delta);
+  try {
+    assertDeliveryDate(input.deliveryDate, {
+      expiration: engagementExpiration(engagement.effectiveDate),
+      expirationOverride: settings.expirationOverride,
+    });
+  } catch (error) {
+    throw new AgentError(error instanceof Error ? error.message : "Enter a valid delivery date.");
   }
-  const amounts = snapshotAmounts(adults, juveniles, delivery.adultRate);
+  const amounts = snapshotAmounts(adults, juveniles, delivery.adultRate, delivery.juvenileRate);
   const next: DeliveryRecord = {
     ...delivery,
     adults,
@@ -751,7 +794,13 @@ export async function correctDelivery(input: {
     status: "corrected",
     ...amounts,
   };
-  await db.saveDelivery(next);
+  const applied = await db.applyCorrection(next, engagement.intake.tortoiseCount, settings.capacityOverride);
+  if (applied === "missing") {
+    throw new AgentError("Delivery not found.");
+  }
+  if (applied === "capacity") {
+    throw new AgentError("This correction would exceed reserved capacity.");
+  }
   await db.addAudit({
     id: crypto.randomUUID(),
     deliveryId: delivery.id,
@@ -762,7 +811,14 @@ export async function correctDelivery(input: {
     beforeJson: JSON.stringify(delivery),
     afterJson: JSON.stringify(next),
   });
-  await syncInvoiceAfterChange(next, engagement, db, input.http ?? defaultQboHttp(), "update");
+  await syncInvoiceAfterChange(
+    next,
+    engagement,
+    db,
+    input.http ?? defaultQboHttp(),
+    "update",
+    input.invoiceAlreadySent,
+  );
   return (await db.getDelivery(delivery.id)) ?? next;
 }
 
@@ -771,19 +827,24 @@ export async function voidDelivery(input: {
   reason: string;
   store?: AgentStore;
   http?: QboHttp;
+  invoiceAlreadySent?: boolean;
 }) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
   const reason = input.reason.trim();
   if (!reason) {
     throw new AgentError("Enter a reason for the void.");
   }
+  if (typeof input.invoiceAlreadySent !== "boolean") {
+    throw new AgentError("Say whether this invoice was already sent to the buyer.");
+  }
   const db = input.store ?? (await getAgentStore());
-  const delivery = await db.getDelivery(input.deliveryId);
-  if (!delivery || delivery.status === "voided") {
+  const delivery = await db.markVoided(input.deliveryId);
+  if (!delivery) {
     throw new AgentError("Delivery not found.");
   }
-  await db.releaseCapacity(delivery.engagementId, delivery.adults + delivery.juveniles);
   const next: DeliveryRecord = { ...delivery, status: "voided" };
-  await db.saveDelivery(next);
   await db.addAudit({
     id: crypto.randomUUID(),
     deliveryId: delivery.id,
@@ -796,7 +857,14 @@ export async function voidDelivery(input: {
   });
   const engagement = await getEngagement(delivery.engagementId);
   if (engagement) {
-    await syncInvoiceAfterChange(next, engagement, db, input.http ?? defaultQboHttp(), "void");
+    await syncInvoiceAfterChange(
+      next,
+      engagement,
+      db,
+      input.http ?? defaultQboHttp(),
+      "void",
+      input.invoiceAlreadySent,
+    );
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
@@ -807,19 +875,65 @@ async function syncInvoiceAfterChange(
   store: AgentStore,
   http: QboHttp,
   mode: "update" | "void",
+  invoiceAlreadySent = false,
 ) {
-  if (!delivery.invoiceId) {
-    if (mode === "void") {
-      await store.saveDelivery({ ...delivery, invoiceStatus: "voided" });
-    } else {
-      await store.saveDelivery({ ...delivery, invoiceStatus: "pending", invoiceNextRetryAt: Date.now() });
-      await createInvoiceForDelivery(delivery.id, { store, http, notify: false, force: true });
-    }
+  if (!agentPortalEnabled()) {
     return;
+  }
+  if (invoiceAlreadySent) {
+    await store.saveDelivery({
+      ...delivery,
+      invoiceStatus: "manual",
+      invoiceError:
+        "Van marked this invoice as already sent. Handle the correction or void in QuickBooks. The existing invoice was left unchanged.",
+    });
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} was changed after the invoice was marked sent. Update or void it in QuickBooks.`,
+    );
+    return;
+  }
+  if (!delivery.invoiceId) {
+    try {
+      const { connection, accessToken } = await ensureAccessToken(store, http);
+      if (delivery.qboRealmId && delivery.qboRealmId !== connection.realmId) {
+        throw new Error("Stored invoice belongs to a different QuickBooks company.");
+      }
+      const found = await findInvoiceByDocNumber(connection, accessToken, invoiceDocNumber(delivery), http);
+      if (found) {
+        delivery = { ...delivery, invoiceId: found.Id, invoiceSyncToken: found.SyncToken };
+        await store.saveDelivery(delivery);
+      } else if (mode === "void") {
+        await store.saveDelivery({ ...delivery, invoiceStatus: "voided" });
+        return;
+      } else {
+        await store.saveDelivery({ ...delivery, invoiceStatus: "pending", invoiceNextRetryAt: Date.now() });
+        await createInvoiceForDelivery(delivery.id, { store, http, notify: false });
+        return;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to check QuickBooks.";
+      await store.saveDelivery({
+        ...delivery,
+        invoiceStatus: "failed",
+        invoiceError: message.slice(0, 300),
+        invoiceNextRetryAt: Date.now() + backoffMs(1),
+      });
+      if (await store.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
+        await notifyVanProblem(
+          `Invoice update failed — ${engagement.reference}`,
+          `Delivery ${delivery.id} was changed, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
+        );
+      }
+      return;
+    }
   }
   try {
     const { connection, accessToken } = await ensureAccessToken(store, http);
-    const invoice = await qboReadInvoice(connection, accessToken, delivery.invoiceId, http);
+    if (delivery.qboRealmId && delivery.qboRealmId !== connection.realmId) {
+      throw new Error("Stored invoice belongs to a different QuickBooks company.");
+    }
+    const invoice = await qboReadInvoice(connection, accessToken, delivery.invoiceId!, http);
     if (invoiceIsLiveLocked(invoice)) {
       await store.saveDelivery({
         ...delivery,
@@ -838,7 +952,7 @@ async function syncInvoiceAfterChange(
       return;
     }
     if (mode === "void") {
-      await qboVoidInvoice(
+      const voided = await qboVoidInvoice(
         connection,
         accessToken,
         { Id: invoice.Id, SyncToken: invoice.SyncToken },
@@ -849,7 +963,7 @@ async function syncInvoiceAfterChange(
         ...delivery,
         invoiceStatus: "voided",
         invoiceError: null,
-        invoiceSyncToken: String(Number(invoice.SyncToken) + 1),
+        invoiceSyncToken: voided.SyncToken,
       });
       return;
     }
@@ -885,19 +999,26 @@ async function syncInvoiceAfterChange(
     const message = error instanceof Error ? error.message : "Unable to update QuickBooks.";
     await store.saveDelivery({
       ...delivery,
-      invoiceStatus: "manual",
+      invoiceStatus: "failed",
       invoiceError: `${message} Handle this invoice in QuickBooks if needed.`,
+      invoiceNextRetryAt: Date.now() + backoffMs(1),
     });
+    if (await store.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
+      await notifyVanProblem(
+        `Invoice update failed — ${engagement.reference}`,
+        `Delivery ${delivery.id} was changed, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
+      );
+    }
   }
 }
 
-export async function startQboConnect(store?: AgentStore) {
+export async function startQboConnect(store?: AgentStore, adminSession = "") {
   if (!qboSetupEnabled()) {
     throw new AgentError("QuickBooks setup is switched off.");
   }
   const db = store ?? (await getAgentStore());
   const state = randomToken(24);
-  await db.saveOAuthState(state, qboEnvironment(), Date.now() + 10 * 60 * 1000);
+  await db.saveOAuthState(state, qboEnvironment(), Date.now() + 10 * 60 * 1000, adminSession);
   const creds = qboClientCredentials();
   const clientId = creds?.clientId ?? (qboEnvironment() === "mock" ? "mock-client" : "");
   if (!clientId) {
@@ -918,9 +1039,10 @@ export async function finishQboConnect(input: {
   realmId: string;
   store?: AgentStore;
   http?: QboHttp;
+  adminSession?: string;
 }) {
   const db = input.store ?? (await getAgentStore());
-  const taken = await db.takeOAuthState(input.state, Date.now());
+  const taken = await db.takeOAuthState(input.state, Date.now(), input.adminSession ?? "");
   if (!taken) {
     throw new AgentError("QuickBooks sign-in state was invalid or expired.");
   }
@@ -937,10 +1059,13 @@ export async function finishQboConnect(input: {
       expires_in: 3600,
       x_refresh_token_expires_in: 8640000,
     };
+    const previous = await db.getQboConnection();
+    const realmId = input.realmId || "mock-realm";
     const connection = await connectionFromTokenResponse(
       tokens,
-      input.realmId || "mock-realm",
+      realmId,
       "mock",
+      previous && previous.realmId === realmId ? previous : null,
     );
     await db.saveQboConnection(connection);
     await db.clearAlert("qbo-connection");
@@ -952,7 +1077,7 @@ export async function finishQboConnect(input: {
     tokens,
     input.realmId,
     qboEnvironment(),
-    previous,
+    previous && previous.realmId === input.realmId ? previous : null,
   );
   await db.saveQboConnection(connection);
   await db.clearAlert("qbo-connection");
@@ -965,18 +1090,25 @@ export async function disconnectQbo(store?: AgentStore, http?: QboHttp) {
   if (!connection) {
     return;
   }
+  let lastError: string | null = null;
   try {
-    const refresh = await decryptRefreshToken(connection);
-    await revokeRefreshToken(refresh, http ?? defaultQboHttp());
-  } catch {
-    /* still drop local tokens */
+    if (connection.refreshTokenEnc) {
+      const refresh = await decryptRefreshToken(connection);
+      await revokeRefreshToken(refresh, http ?? defaultQboHttp());
+    }
+  } catch (error) {
+    lastError = error instanceof Error ? error.message : "QuickBooks revoke failed.";
+    await notifyVanProblem(
+      "QuickBooks disconnect needs attention",
+      `The local QuickBooks tokens were deleted, but Intuit revoke failed: ${lastError}`,
+    );
   }
   await db.saveQboConnection({
     ...connection,
     status: "disconnected",
-    refreshTokenEnc: connection.refreshTokenEnc,
+    refreshTokenEnc: "",
     accessTokenEnc: null,
-    lastError: null,
+    lastError,
   });
 }
 

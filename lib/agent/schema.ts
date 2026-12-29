@@ -74,7 +74,10 @@ export const AGENT_PORTAL_SCHEMA = [
     invoice_attempts INTEGER NOT NULL DEFAULT 0,
     invoice_next_retry_at INTEGER,
     invoice_alerted INTEGER NOT NULL DEFAULT 0,
-    qbo_customer_id TEXT
+    qbo_customer_id TEXT,
+    invoice_lock_owner TEXT,
+    invoice_lock_until INTEGER,
+    qbo_realm_id TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS deliveries_engagement ON deliveries(engagement_id)`,
   `CREATE INDEX IF NOT EXISTS deliveries_permit ON deliveries(permit_id)`,
@@ -108,7 +111,8 @@ export const AGENT_PORTAL_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS qbo_oauth_states (
     state TEXT PRIMARY KEY,
     environment TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    admin_session TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS qbo_customers (
     engagement_id TEXT PRIMARY KEY,

@@ -52,15 +52,27 @@ export type AgentStore = {
   listDeliveries(engagementId: string): Promise<DeliveryRecord[]>;
   listDeliveriesForPermit(permitId: string): Promise<DeliveryRecord[]>;
   saveDelivery(delivery: DeliveryRecord): Promise<void>;
-  claimInvoiceWork(id: string, now: number): Promise<DeliveryRecord | null>;
+  saveInvoiceResult(delivery: DeliveryRecord, lockOwner: string): Promise<boolean>;
+  recordDelivery(
+    delivery: DeliveryRecord,
+    reserved: number,
+    override: boolean,
+  ): Promise<"inserted" | "duplicate" | "capacity">;
+  markVoided(id: string): Promise<DeliveryRecord | null>;
+  applyCorrection(
+    next: DeliveryRecord,
+    reserved: number,
+    override: boolean,
+  ): Promise<"ok" | "capacity" | "missing">;
+  claimInvoiceWork(id: string, now: number, owner: string, ttlMs: number): Promise<DeliveryRecord | null>;
   listDueInvoices(now: number, limit: number): Promise<DeliveryRecord[]>;
   addAudit(row: DeliveryAuditRecord): Promise<void>;
   listAudit(deliveryId: string): Promise<DeliveryAuditRecord[]>;
   getQboConnection(): Promise<QboConnectionRecord | null>;
   saveQboConnection(connection: QboConnectionRecord): Promise<void>;
-  saveOAuthState(state: string, environment: string, expiresAt: number): Promise<void>;
-  takeOAuthState(state: string, now: number): Promise<{ environment: string } | null>;
-  getCustomer(engagementId: string): Promise<QboCustomerRecord | null>;
+  saveOAuthState(state: string, environment: string, expiresAt: number, adminSession: string): Promise<void>;
+  takeOAuthState(state: string, now: number, adminSession: string): Promise<{ environment: string } | null>;
+  getCustomer(engagementId: string, realmId: string): Promise<QboCustomerRecord | null>;
   saveCustomer(row: QboCustomerRecord): Promise<void>;
   claimAlert(problemKey: string, sentAt: string): Promise<boolean>;
   clearAlert(problemKey: string): Promise<void>;
@@ -77,7 +89,7 @@ type MemoryData = {
   deliveries: DeliveryRecord[];
   audit: DeliveryAuditRecord[];
   connection: QboConnectionRecord | null;
-  oauth: Array<{ state: string; environment: string; expiresAt: number }>;
+  oauth: Array<{ state: string; environment: string; expiresAt: number; adminSession: string }>;
   customers: QboCustomerRecord[];
   alerts: Array<{ problemKey: string; sentAt: string }>;
   lock: { lockedUntil: number; owner: string } | null;
@@ -266,7 +278,10 @@ export function createMemoryAgentStore(): AgentStore {
     },
     async getCapacity(engagementId) {
       const row = memory.capacity.find((item) => item.engagementId === engagementId);
-      return row ? { reserved: row.reserved, acceptedTotal: row.acceptedTotal } : null;
+      const acceptedTotal = memory.deliveries
+        .filter((item) => item.engagementId === engagementId && item.status !== "voided")
+        .reduce((sum, item) => sum + item.adults + item.juveniles, 0);
+      return row ? { reserved: row.reserved, acceptedTotal } : { reserved: 0, acceptedTotal };
     },
     async insertDelivery(delivery) {
       return withMemoryLock(async () => {
@@ -301,34 +316,102 @@ export function createMemoryAgentStore(): AgentStore {
         await saveMemoryToDisk();
       });
     },
-    async claimInvoiceWork(id, now) {
+    async saveInvoiceResult(delivery, lockOwner) {
+      return withMemoryLock(async () => {
+        const index = memory.deliveries.findIndex((row) => row.id === delivery.id);
+        if (index === -1 || memory.deliveries[index].invoiceLockOwner !== lockOwner) {
+          return false;
+        }
+        memory.deliveries[index] = { ...delivery, invoiceLockOwner: null, invoiceLockUntil: null };
+        await saveMemoryToDisk();
+        return true;
+      });
+    },
+    async recordDelivery(delivery, reserved, override) {
+      return withMemoryLock(async () => {
+        if (memory.deliveries.some((row) => row.submitNonce === delivery.submitNonce)) {
+          return "duplicate";
+        }
+        const accepted = memory.deliveries
+          .filter((row) => row.engagementId === delivery.engagementId && row.status !== "voided")
+          .reduce((sum, row) => sum + row.adults + row.juveniles, 0);
+        if (!override && accepted + delivery.adults + delivery.juveniles > reserved) {
+          return "capacity";
+        }
+        memory.deliveries.push(delivery);
+        const cap = memory.capacity.find((row) => row.engagementId === delivery.engagementId);
+        if (cap) {
+          cap.acceptedTotal = accepted + delivery.adults + delivery.juveniles;
+          cap.reserved = reserved;
+        }
+        await saveMemoryToDisk();
+        return "inserted";
+      });
+    },
+    async markVoided(id) {
       return withMemoryLock(async () => {
         const row = memory.deliveries.find((item) => item.id === id);
-        if (!row) {
+        if (!row || row.status === "voided") {
           return null;
         }
-        if (row.invoiceStatus === "creating") {
+        const previous = { ...row };
+        row.status = "voided";
+        await saveMemoryToDisk();
+        return previous;
+      });
+    },
+    async applyCorrection(next, reserved, override) {
+      return withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === next.id);
+        if (!row || row.status === "voided") {
+          return "missing";
+        }
+        const accepted = memory.deliveries
+          .filter((item) => item.engagementId === next.engagementId && item.status !== "voided" && item.id !== next.id)
+          .reduce((sum, item) => sum + item.adults + item.juveniles, 0);
+        if (!override && accepted + next.adults + next.juveniles > reserved) {
+          return "capacity";
+        }
+        Object.assign(row, next);
+        await saveMemoryToDisk();
+        return "ok";
+      });
+    },
+    async claimInvoiceWork(id, now, owner, ttlMs) {
+      return withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (!row || row.status === "voided") {
           return null;
         }
-        if (row.invoiceStatus !== "pending" && row.invoiceStatus !== "failed") {
-          return null;
-        }
-        if (row.invoiceNextRetryAt && row.invoiceNextRetryAt > now) {
+        const expiredCreating =
+          row.invoiceStatus === "creating" && (!row.invoiceLockUntil || row.invoiceLockUntil <= now);
+        const ready =
+          (row.invoiceStatus === "pending" || row.invoiceStatus === "failed") &&
+          (!row.invoiceNextRetryAt || row.invoiceNextRetryAt <= now);
+        if (!expiredCreating && !ready) {
           return null;
         }
         row.invoiceStatus = "creating";
+        row.invoiceLockOwner = owner;
+        row.invoiceLockUntil = now + ttlMs;
         await saveMemoryToDisk();
         return { ...row };
       });
     },
     async listDueInvoices(now, limit) {
       return memory.deliveries
-        .filter(
-          (row) =>
+        .filter((row) => {
+          if (row.status === "voided" && row.invoiceStatus !== "failed") {
+            return false;
+          }
+          if (row.invoiceStatus === "creating" && (!row.invoiceLockUntil || row.invoiceLockUntil <= now)) {
+            return true;
+          }
+          return (
             (row.invoiceStatus === "pending" || row.invoiceStatus === "failed") &&
-            (!row.invoiceNextRetryAt || row.invoiceNextRetryAt <= now) &&
-            row.status !== "voided",
-        )
+            (!row.invoiceNextRetryAt || row.invoiceNextRetryAt <= now)
+          );
+        })
         .slice(0, limit);
     },
     async addAudit(row) {
@@ -349,13 +432,13 @@ export function createMemoryAgentStore(): AgentStore {
         await saveMemoryToDisk();
       });
     },
-    async saveOAuthState(state, environment, expiresAt) {
+    async saveOAuthState(state, environment, expiresAt, adminSession) {
       await withMemoryLock(async () => {
-        memory.oauth.push({ state, environment, expiresAt });
+        memory.oauth.push({ state, environment, expiresAt, adminSession });
         await saveMemoryToDisk();
       });
     },
-    async takeOAuthState(state, now) {
+    async takeOAuthState(state, now, adminSession) {
       return withMemoryLock(async () => {
         const index = memory.oauth.findIndex((row) => row.state === state);
         if (index === -1) {
@@ -364,14 +447,16 @@ export function createMemoryAgentStore(): AgentStore {
         const row = memory.oauth[index];
         memory.oauth.splice(index, 1);
         await saveMemoryToDisk();
-        if (row.expiresAt < now) {
+        if (row.expiresAt < now || row.adminSession !== adminSession) {
           return null;
         }
         return { environment: row.environment };
       });
     },
-    async getCustomer(engagementId) {
-      return memory.customers.find((row) => row.engagementId === engagementId) ?? null;
+    async getCustomer(engagementId, realmId) {
+      return (
+        memory.customers.find((row) => row.engagementId === engagementId && row.realmId === realmId) ?? null
+      );
     },
     async saveCustomer(row) {
       await withMemoryLock(async () => {
@@ -473,18 +558,32 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
     invoiceNextRetryAt: row.invoice_next_retry_at == null ? null : Number(row.invoice_next_retry_at),
     invoiceAlerted: asBool(row.invoice_alerted),
     qboCustomerId: row.qbo_customer_id ? String(row.qbo_customer_id) : null,
+    invoiceLockOwner: row.invoice_lock_owner ? String(row.invoice_lock_owner) : null,
+    invoiceLockUntil: row.invoice_lock_until == null ? null : Number(row.invoice_lock_until),
+    qboRealmId: row.qbo_realm_id ? String(row.qbo_realm_id) : null,
   };
 }
 
-let d1SchemaReady = false;
-
 export function createD1AgentStore(db: D1Binding): AgentStore {
+  let schemaReady = false;
   const ensure = async () => {
-    if (d1SchemaReady) {
+    if (schemaReady) {
       return;
     }
     await db.batch(AGENT_PORTAL_SCHEMA.map((sql) => db.prepare(sql)));
-    d1SchemaReady = true;
+    for (const sql of [
+      `ALTER TABLE deliveries ADD COLUMN invoice_lock_owner TEXT`,
+      `ALTER TABLE deliveries ADD COLUMN invoice_lock_until INTEGER`,
+      `ALTER TABLE deliveries ADD COLUMN qbo_realm_id TEXT`,
+      `ALTER TABLE qbo_oauth_states ADD COLUMN admin_session TEXT NOT NULL DEFAULT ''`,
+    ]) {
+      try {
+        await db.prepare(sql).run();
+      } catch {
+        /* column already exists */
+      }
+    }
+    schemaReady = true;
   };
 
   return {
@@ -664,10 +763,19 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
     async getCapacity(engagementId) {
       await ensure();
       const row = await db
-        .prepare(`SELECT reserved, accepted_total FROM engagement_capacity WHERE engagement_id = ?`)
+        .prepare(`SELECT reserved FROM engagement_capacity WHERE engagement_id = ?`)
         .bind(engagementId)
         .first();
-      return row ? { reserved: Number(row.reserved), acceptedTotal: Number(row.accepted_total) } : null;
+      const sum = await db
+        .prepare(
+          `SELECT COALESCE(SUM(adults + juveniles), 0) AS total FROM deliveries WHERE engagement_id = ? AND status != 'voided'`,
+        )
+        .bind(engagementId)
+        .first<{ total: number }>();
+      return {
+        reserved: row ? Number(row.reserved) : 0,
+        acceptedTotal: Number(sum?.total ?? 0),
+      };
     },
     async insertDelivery(delivery) {
       await ensure();
@@ -680,8 +788,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
               adult_amount, juvenile_amount, total_amount, submit_nonce, invoice_request_id, invoice_status,
               invoice_id, invoice_doc_number, invoice_sync_token, invoice_email_status, invoice_balance,
               invoice_total, invoice_url, invoice_error, invoice_attempts, invoice_next_retry_at,
-              invoice_alerted, qbo_customer_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             delivery.id,
@@ -716,11 +824,18 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             delivery.invoiceNextRetryAt,
             delivery.invoiceAlerted ? 1 : 0,
             delivery.qboCustomerId,
+            delivery.invoiceLockOwner,
+            delivery.invoiceLockUntil,
+            delivery.qboRealmId,
           )
           .run();
         return "inserted";
-      } catch {
-        return "duplicate";
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/UNIQUE|constraint/i.test(message)) {
+          return "duplicate";
+        }
+        throw error;
       }
     },
     async getDelivery(id) {
@@ -756,7 +871,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           `UPDATE deliveries SET delivery_date=?, adults=?, juveniles=?, note=?, status=?, adult_rate=?, juvenile_rate=?,
             adult_amount=?, juvenile_amount=?, total_amount=?, invoice_status=?, invoice_id=?, invoice_doc_number=?,
             invoice_sync_token=?, invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?,
-            invoice_error=?, invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?
+            invoice_error=?, invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?,
+            invoice_lock_owner=?, invoice_lock_until=?, qbo_realm_id=?
            WHERE id=?`,
         )
         .bind(
@@ -783,19 +899,159 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           delivery.invoiceNextRetryAt,
           delivery.invoiceAlerted ? 1 : 0,
           delivery.qboCustomerId,
+          delivery.invoiceLockOwner,
+          delivery.invoiceLockUntil,
+          delivery.qboRealmId,
           delivery.id,
         )
         .run();
     },
-    async claimInvoiceWork(id, now) {
+    async saveInvoiceResult(delivery, lockOwner) {
       await ensure();
       const result = await db
         .prepare(
-          `UPDATE deliveries SET invoice_status = 'creating'
-           WHERE id = ? AND invoice_status IN ('pending', 'failed')
-             AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?)`,
+          `UPDATE deliveries SET invoice_status=?, invoice_id=?, invoice_doc_number=?, invoice_sync_token=?,
+            invoice_email_status=?, invoice_balance=?, invoice_total=?, invoice_url=?, invoice_error=?,
+            invoice_attempts=?, invoice_next_retry_at=?, invoice_alerted=?, qbo_customer_id=?, qbo_realm_id=?,
+            invoice_lock_owner=NULL, invoice_lock_until=NULL
+           WHERE id=? AND invoice_lock_owner=?`,
         )
-        .bind(id, now)
+        .bind(
+          delivery.invoiceStatus,
+          delivery.invoiceId,
+          delivery.invoiceDocNumber,
+          delivery.invoiceSyncToken,
+          delivery.invoiceEmailStatus,
+          delivery.invoiceBalance,
+          delivery.invoiceTotal,
+          delivery.invoiceUrl,
+          delivery.invoiceError,
+          delivery.invoiceAttempts,
+          delivery.invoiceNextRetryAt,
+          delivery.invoiceAlerted ? 1 : 0,
+          delivery.qboCustomerId,
+          delivery.qboRealmId,
+          delivery.id,
+          lockOwner,
+        )
+        .run();
+      return (result.meta?.changes ?? 0) > 0;
+    },
+    async recordDelivery(delivery, reserved, override) {
+      await ensure();
+      await this.ensureCapacity(delivery.engagementId, reserved);
+      try {
+        const result = await db
+          .prepare(
+            `INSERT INTO deliveries (
+              id, engagement_id, permit_id, permit_number, delivery_date, adults, juveniles, note,
+              submitted_by_email, submitted_by_name, submitted_at, status, adult_rate, juvenile_rate,
+              adult_amount, juvenile_amount, total_amount, submit_nonce, invoice_request_id, invoice_status,
+              invoice_id, invoice_doc_number, invoice_sync_token, invoice_email_status, invoice_balance,
+              invoice_total, invoice_url, invoice_error, invoice_attempts, invoice_next_retry_at,
+              invoice_alerted, qbo_customer_id, invoice_lock_owner, invoice_lock_until, qbo_realm_id
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ? = 1 OR (
+              SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
+              WHERE engagement_id = ? AND status != 'voided'
+            ) + ? <= ?`,
+          )
+          .bind(
+            delivery.id,
+            delivery.engagementId,
+            delivery.permitId,
+            delivery.permitNumber,
+            delivery.deliveryDate,
+            delivery.adults,
+            delivery.juveniles,
+            delivery.note,
+            delivery.submittedByEmail,
+            delivery.submittedByName,
+            delivery.submittedAt,
+            delivery.status,
+            delivery.adultRate,
+            delivery.juvenileRate,
+            delivery.adultAmount,
+            delivery.juvenileAmount,
+            delivery.totalAmount,
+            delivery.submitNonce,
+            delivery.invoiceRequestId,
+            delivery.invoiceStatus,
+            delivery.invoiceId,
+            delivery.invoiceDocNumber,
+            delivery.invoiceSyncToken,
+            delivery.invoiceEmailStatus,
+            delivery.invoiceBalance,
+            delivery.invoiceTotal,
+            delivery.invoiceUrl,
+            delivery.invoiceError,
+            delivery.invoiceAttempts,
+            delivery.invoiceNextRetryAt,
+            delivery.invoiceAlerted ? 1 : 0,
+            delivery.qboCustomerId,
+            delivery.invoiceLockOwner,
+            delivery.invoiceLockUntil,
+            delivery.qboRealmId,
+            override ? 1 : 0,
+            delivery.engagementId,
+            delivery.adults + delivery.juveniles,
+            reserved,
+          )
+          .run();
+        if ((result.meta?.changes ?? 0) === 0) {
+          return "capacity";
+        }
+        return "inserted";
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/UNIQUE|constraint/i.test(message)) {
+          return "duplicate";
+        }
+        throw error;
+      }
+    },
+    async markVoided(id) {
+      await ensure();
+      const previous = await this.getDelivery(id);
+      if (!previous || previous.status === "voided") {
+        return null;
+      }
+      const result = await db
+        .prepare(`UPDATE deliveries SET status = 'voided' WHERE id = ? AND status != 'voided'`)
+        .bind(id)
+        .run();
+      return (result.meta?.changes ?? 0) > 0 ? previous : null;
+    },
+    async applyCorrection(next, reserved, override) {
+      await ensure();
+      const current = await this.getDelivery(next.id);
+      if (!current || current.status === "voided") {
+        return "missing";
+      }
+      const sum = await db
+        .prepare(
+          `SELECT COALESCE(SUM(adults + juveniles), 0) AS total FROM deliveries WHERE engagement_id = ? AND status != 'voided' AND id != ?`,
+        )
+        .bind(next.engagementId, next.id)
+        .first<{ total: number }>();
+      if (!override && Number(sum?.total ?? 0) + next.adults + next.juveniles > reserved) {
+        return "capacity";
+      }
+      await this.saveDelivery(next);
+      return "ok";
+    },
+    async claimInvoiceWork(id, now, owner, ttlMs) {
+      await ensure();
+      const result = await db
+        .prepare(
+          `UPDATE deliveries SET invoice_status = 'creating', invoice_lock_owner = ?, invoice_lock_until = ?
+           WHERE id = ? AND status != 'voided' AND (
+             (invoice_status IN ('pending', 'failed') AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?))
+             OR (invoice_status = 'creating' AND (invoice_lock_until IS NULL OR invoice_lock_until <= ?))
+           )`,
+        )
+        .bind(owner, now + ttlMs, id, now, now)
         .run();
       if ((result.meta?.changes ?? 0) === 0) {
         return null;
@@ -806,11 +1062,13 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       await ensure();
       const { results } = await db
         .prepare(
-          `SELECT * FROM deliveries WHERE status != 'voided' AND invoice_status IN ('pending', 'failed')
-           AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?)
+          `SELECT * FROM deliveries WHERE (status != 'voided' OR invoice_status = 'failed') AND (
+             (invoice_status IN ('pending', 'failed') AND (invoice_next_retry_at IS NULL OR invoice_next_retry_at <= ?))
+             OR (invoice_status = 'creating' AND (invoice_lock_until IS NULL OR invoice_lock_until <= ?))
+           )
            ORDER BY submitted_at LIMIT ?`,
         )
-        .bind(now, limit)
+        .bind(now, now, limit)
         .all();
       return results.map(deliveryFromDb);
     },
@@ -893,25 +1151,34 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         )
         .run();
     },
-    async saveOAuthState(state, environment, expiresAt) {
+    async saveOAuthState(state, environment, expiresAt, adminSession) {
       await ensure();
       await db
-        .prepare(`INSERT INTO qbo_oauth_states (state, environment, expires_at) VALUES (?, ?, ?)`)
-        .bind(state, environment, expiresAt)
+        .prepare(`INSERT INTO qbo_oauth_states (state, environment, expires_at, admin_session) VALUES (?, ?, ?, ?)`)
+        .bind(state, environment, expiresAt, adminSession)
         .run();
     },
-    async takeOAuthState(state, now) {
+    async takeOAuthState(state, now, adminSession) {
       await ensure();
-      const row = await db.prepare(`SELECT * FROM qbo_oauth_states WHERE state = ?`).bind(state).first();
-      await db.prepare(`DELETE FROM qbo_oauth_states WHERE state = ?`).bind(state).run();
-      if (!row || Number(row.expires_at) < now) {
+      const row = await db
+        .prepare(`SELECT * FROM qbo_oauth_states WHERE state = ? AND admin_session = ?`)
+        .bind(state, adminSession)
+        .first();
+      const deleted = await db
+        .prepare(`DELETE FROM qbo_oauth_states WHERE state = ? AND admin_session = ?`)
+        .bind(state, adminSession)
+        .run();
+      if (!row || (deleted.meta?.changes ?? 0) === 0 || Number(row.expires_at) < now) {
         return null;
       }
       return { environment: String(row.environment) };
     },
-    async getCustomer(engagementId) {
+    async getCustomer(engagementId, realmId) {
       await ensure();
-      const row = await db.prepare(`SELECT * FROM qbo_customers WHERE engagement_id = ?`).bind(engagementId).first();
+      const row = await db
+        .prepare(`SELECT * FROM qbo_customers WHERE engagement_id = ? AND realm_id = ?`)
+        .bind(engagementId, realmId)
+        .first();
       if (!row) {
         return null;
       }

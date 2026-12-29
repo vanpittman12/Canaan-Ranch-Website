@@ -433,6 +433,7 @@ describe("agent portal and QuickBooks invoices", () => {
       reason: "Count check",
       store,
       http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
     });
     expect(getQboMockState().invoices).toHaveLength(1);
     expect(getQboMockState().invoices[0].TotalAmt).toBe(12000);
@@ -443,6 +444,7 @@ describe("agent portal and QuickBooks invoices", () => {
       reason: "Wrong site",
       store,
       http: { fetch: qboMockFetch() },
+      invoiceAlreadySent: false,
     });
     const after = await store.getDelivery(delivery.id);
     expect(after?.status).toBe("voided");
