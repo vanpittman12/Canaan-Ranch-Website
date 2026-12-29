@@ -6,8 +6,14 @@ import { requireAdmin } from "@/app/actions/admin";
 import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import {
   AgentError,
+  addAgent,
   addPermit,
+  assignPermit,
   correctDelivery,
+  deactivateAgent,
+  inviteAgent,
+  reactivateAgent,
+  updateAgent,
   disconnectQbo,
   finishQboConnect,
   invitePermit,
@@ -48,6 +54,70 @@ async function adminSessionKey() {
   return (await cookies()).get(ADMIN_COOKIE)?.value ?? "";
 }
 
+export async function addAdminAgent(_prev: AdminPortalState, formData: FormData): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requireSetup();
+    await addAgent({
+      name: String(formData.get("name") ?? ""),
+      email: String(formData.get("email") ?? ""),
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to add the agent." };
+  }
+  revalidatePath("/admin/agents");
+  redirect("/admin/agents");
+}
+
+export async function updateAdminAgent(
+  agentId: string,
+  _prev: AdminPortalState,
+  formData: FormData,
+): Promise<AdminPortalState> {
+  await requireAdmin();
+  try {
+    requireSetup();
+    await updateAgent({
+      agentId,
+      name: String(formData.get("name") ?? ""),
+      email: String(formData.get("email") ?? ""),
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to save the agent." };
+  }
+  revalidatePath("/admin/agents");
+  return {};
+}
+
+export async function inviteAdminAgent(agentId: string) {
+  await requireAdmin();
+  requireSetup();
+  await inviteAgent(agentId);
+  revalidatePath("/admin/agents");
+}
+
+export async function deactivateAdminAgent(agentId: string) {
+  await requireAdmin();
+  requireSetup();
+  await deactivateAgent(agentId);
+  revalidatePath("/admin/agents");
+}
+
+export async function reactivateAdminAgent(agentId: string) {
+  await requireAdmin();
+  requireSetup();
+  await reactivateAgent(agentId);
+  revalidatePath("/admin/agents");
+}
+
+export async function assignEngagementPermit(permitId: string, engagementId: string, formData: FormData) {
+  await requireAdmin();
+  requireSetup();
+  const agentId = String(formData.get("agentId") ?? "");
+  await assignPermit(permitId, agentId || null);
+  revalidatePath(`/admin/engagements/${engagementId}`);
+}
+
 export async function addEngagementPermit(
   engagementId: string,
   _prev: AdminPortalState,
@@ -59,8 +129,7 @@ export async function addEngagementPermit(
     await addPermit({
       engagementId,
       permitNumber: String(formData.get("permitNumber") ?? ""),
-      agentName: String(formData.get("agentName") ?? ""),
-      agentEmail: String(formData.get("agentEmail") ?? ""),
+      agentId: String(formData.get("agentId") ?? "") || null,
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to add the permit." };

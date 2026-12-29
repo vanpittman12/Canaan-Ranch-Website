@@ -35,10 +35,10 @@ export default async function PrivacyPage() {
       {portalOn ? (
         <>
           <p>
-            If Canaan Preserve assigns you as an authorized agent for an FWC permit, we store the
-            agent name and email so you can sign in with a single-use email link and record tortoise
-            deliveries. Agent accounts see only the permits assigned to that email. They do not see
-            buyer contact details or contract files.
+            Canaan Preserve agents who work with us can sign in with a single-use email link and
+            record tortoise deliveries for the permits assigned to them. Each agent sees only the
+            permits assigned to that login, including the buyer name. They do not see buyer contact
+            details, contract files, rates, or invoice amounts.
           </p>
           <p>
             When a delivery is accepted, Canaan Preserve creates an invoice in QuickBooks Online for

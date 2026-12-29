@@ -11,7 +11,7 @@ import {
 } from "../notify";
 
 export const AGENT_LINK_GENERIC_MESSAGE =
-  "If that email is on file for a permit, a sign-in link is on its way.";
+  "If that email is on file for a Canaan Preserve agent, a sign-in link is on its way.";
 
 function escapeHtml(value: string) {
   return value
@@ -50,13 +50,13 @@ export async function notifyAgentSignInLink(email: string, token: string, http?:
     to: [email],
     subject: "Canaan Preserve agent sign-in",
     text: [
-      "Use this single-use link to sign in and record tortoise deliveries.",
+      "Canaan Preserve sent this single-use link so you can sign in and record tortoise deliveries for the permits assigned to you.",
       "",
       url,
       "",
       "The link expires in 15 minutes. If you did not request it, you can ignore this email.",
     ].join("\n"),
-    html: `<p>Use this single-use link to sign in and record tortoise deliveries.</p><p><a href="${escapeHtml(url)}">Confirm sign-in</a></p><p>The link expires in 15 minutes. If you did not request it, you can ignore this email.</p>`,
+    html: `<p>Canaan Preserve sent this single-use link so you can sign in and record tortoise deliveries for the permits assigned to you.</p><p><a href="${escapeHtml(url)}">Confirm sign-in</a></p><p>The link expires in 15 minutes. If you did not request it, you can ignore this email.</p>`,
   };
   return sendOrStub(message, http);
 }

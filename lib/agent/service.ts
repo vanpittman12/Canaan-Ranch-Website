@@ -96,8 +96,8 @@ export async function requestAgentSignInLink(
   if (!isPlausibleEmail(email) || !agentPortalEnabled()) {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null as string | null };
   }
-  const permits = (await db.listPermitsByEmail(email)).filter((row) => row.status === "active");
-  if (permits.length === 0) {
+  const agent = await db.getAgentByEmail(email);
+  if (!agent || agent.status !== "active") {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null };
   }
   const token = randomToken();
@@ -135,8 +135,8 @@ export async function consumeLoginToken(token: string, store?: AgentStore) {
   if (!used) {
     throw new AgentError("This sign-in link has already been used.");
   }
-  const permits = (await db.listPermitsByEmail(row.email)).filter((item) => item.status === "active");
-  if (permits.length === 0) {
+  const agent = await db.getAgentByEmail(row.email);
+  if (!agent || agent.status !== "active") {
     throw new AgentError("This sign-in link is invalid or has expired.");
   }
   const sessionToken = randomToken();
@@ -161,11 +161,12 @@ export async function readAgentSession(cookie: string | undefined | null, store?
   if (!session || session.revokedAt || session.expiresAt < Date.now()) {
     return null;
   }
-  const permits = (await db.listPermitsByEmail(session.email)).filter((row) => row.status === "active");
-  if (permits.length === 0) {
+  const agent = await db.getAgentByEmail(session.email);
+  if (!agent || agent.status !== "active") {
     return null;
   }
-  return { email: session.email, permits };
+  const permits = (await db.listPermitsByEmail(session.email)).filter((row) => row.status === "active");
+  return { email: session.email, name: agent.name, permits };
 }
 
 export async function logoutAgentSession(cookie: string | undefined | null, store?: AgentStore) {
@@ -182,7 +183,8 @@ export async function logoutAgentSession(cookie: string | undefined | null, stor
 export async function requireAgentPermit(email: string, permitId: string, store?: AgentStore) {
   const db = store ?? (await getAgentStore());
   const permit = await db.getPermit(permitId);
-  if (!permit || permit.status !== "active" || permit.agentEmail !== email) {
+  const agent = permit?.agentId ? await db.getAgent(permit.agentId) : null;
+  if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== email) {
     throw new AgentError("Permit not found.");
   }
   return permit;
@@ -192,11 +194,115 @@ export function engagementAcceptsDeliveries(engagement: Engagement) {
   return engagement.status === "executed" && !engagement.archivedAt;
 }
 
+export async function addAgent(input: { name: string; email: string; store?: AgentStore }) {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("Permit setup is switched off.");
+  }
+  const name = input.name.trim();
+  const email = normalizeEmail(input.email);
+  if (!name || !isPlausibleEmail(email)) {
+    throw new AgentError("Enter the agent name and email.");
+  }
+  const db = input.store ?? (await getAgentStore());
+  if (await db.getAgentByEmail(email)) {
+    throw new AgentError("That email is already used by another agent.");
+  }
+  const agent = {
+    id: crypto.randomUUID(),
+    name,
+    email,
+    status: "active" as const,
+    invitedAt: null,
+    deactivatedAt: null,
+    createdAt: new Date().toISOString(),
+  };
+  await db.saveAgent(agent);
+  return agent;
+}
+
+export async function updateAgent(input: {
+  agentId: string;
+  name: string;
+  email: string;
+  store?: AgentStore;
+}) {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("Permit setup is switched off.");
+  }
+  const db = input.store ?? (await getAgentStore());
+  const agent = await db.getAgent(input.agentId);
+  if (!agent) {
+    throw new AgentError("Agent not found.");
+  }
+  const name = input.name.trim();
+  const email = normalizeEmail(input.email);
+  if (!name || !isPlausibleEmail(email)) {
+    throw new AgentError("Enter the agent name and email.");
+  }
+  const clash = await db.getAgentByEmail(email);
+  if (clash && clash.id !== agent.id) {
+    throw new AgentError("That email is already used by another agent.");
+  }
+  if (email !== agent.email) {
+    const now = Date.now();
+    await db.revokeSessionsForEmail(agent.email, now);
+    await db.expireLoginTokensForEmail(agent.email, now);
+  }
+  const next = { ...agent, name, email };
+  await db.saveAgent(next);
+  return next;
+}
+
+export async function inviteAgent(agentId: string, store?: AgentStore) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
+  const db = store ?? (await getAgentStore());
+  const agent = await db.getAgent(agentId);
+  if (!agent || agent.status !== "active") {
+    throw new AgentError("Agent not found.");
+  }
+  await requestAgentSignInLink(agent.email, db);
+  await db.saveAgent({ ...agent, invitedAt: new Date().toISOString() });
+}
+
+export async function deactivateAgent(agentId: string, store?: AgentStore) {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("Permit setup is switched off.");
+  }
+  const db = store ?? (await getAgentStore());
+  const agent = await db.getAgent(agentId);
+  if (!agent) {
+    throw new AgentError("Agent not found.");
+  }
+  const now = Date.now();
+  await db.saveAgent({
+    ...agent,
+    status: "inactive",
+    deactivatedAt: new Date().toISOString(),
+  });
+  await db.revokeSessionsForEmail(agent.email, now);
+  await db.expireLoginTokensForEmail(agent.email, now);
+}
+
+export async function reactivateAgent(agentId: string, store?: AgentStore) {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("Permit setup is switched off.");
+  }
+  const db = store ?? (await getAgentStore());
+  const agent = await db.getAgent(agentId);
+  if (!agent) {
+    throw new AgentError("Agent not found.");
+  }
+  await db.saveAgent({ ...agent, status: "active", deactivatedAt: null });
+}
+
 export async function addPermit(input: {
   engagementId: string;
   permitNumber: string;
-  agentName: string;
-  agentEmail: string;
+  agentId?: string | null;
+  agentName?: string;
+  agentEmail?: string;
   store?: AgentStore;
 }) {
   if (!qboSetupEnabled()) {
@@ -207,10 +313,8 @@ export async function addPermit(input: {
     throw new AgentError("Engagement not found.");
   }
   const permitNumber = input.permitNumber.trim();
-  const agentName = input.agentName.trim();
-  const agentEmail = normalizeEmail(input.agentEmail);
-  if (!permitNumber || !agentName || !isPlausibleEmail(agentEmail)) {
-    throw new AgentError("Enter a permit number, agent name, and agent email.");
+  if (!permitNumber) {
+    throw new AgentError("Enter a permit number.");
   }
   const db = input.store ?? (await getAgentStore());
   const existing = (await db.listPermits(input.engagementId)).find(
@@ -219,12 +323,24 @@ export async function addPermit(input: {
   if (existing) {
     throw new AgentError("That permit number is already on this engagement.");
   }
+  let agent = input.agentId ? await db.getAgent(input.agentId) : null;
+  if (!agent && input.agentEmail) {
+    const email = normalizeEmail(input.agentEmail);
+    agent = await db.getAgentByEmail(email);
+    if (!agent) {
+      agent = await addAgent({ name: input.agentName ?? "", email, store: db });
+    }
+  }
+  if ((input.agentId || input.agentEmail) && (!agent || agent.status !== "active")) {
+    throw new AgentError("Choose an active Canaan agent.");
+  }
   const permit: PermitRecord = {
     id: crypto.randomUUID(),
     engagementId: input.engagementId,
     permitNumber,
-    agentName,
-    agentEmail,
+    agentId: agent?.id ?? null,
+    agentName: agent?.name ?? "",
+    agentEmail: agent?.email ?? "",
     status: "active",
     invitedAt: null,
     revokedAt: null,
@@ -234,36 +350,38 @@ export async function addPermit(input: {
   return permit;
 }
 
-export async function invitePermit(permitId: string, store?: AgentStore) {
-  if (!agentPortalEnabled()) {
-    throw new AgentError("The agent portal is switched off.");
+export async function assignPermit(permitId: string, agentId: string | null, store?: AgentStore) {
+  if (!qboSetupEnabled()) {
+    throw new AgentError("Permit setup is switched off.");
   }
   const db = store ?? (await getAgentStore());
   const permit = await db.getPermit(permitId);
   if (!permit || permit.status !== "active") {
     throw new AgentError("Permit not found.");
   }
-  await requestAgentSignInLink(permit.agentEmail, db);
-  await db.upsertPermit({ ...permit, invitedAt: new Date().toISOString() });
-}
-
-export async function revokePermit(permitId: string, store?: AgentStore) {
-  const db = store ?? (await getAgentStore());
-  const permit = await db.getPermit(permitId);
-  if (!permit) {
-    throw new AgentError("Permit not found.");
+  const agent = agentId ? await db.getAgent(agentId) : null;
+  if (agentId && (!agent || agent.status !== "active")) {
+    throw new AgentError("Choose an active Canaan agent.");
   }
   await db.upsertPermit({
     ...permit,
-    status: "revoked",
-    revokedAt: new Date().toISOString(),
+    agentId: agent?.id ?? null,
+    agentName: agent?.name ?? "",
+    agentEmail: agent?.email ?? "",
   });
-  const remaining = (await db.listPermitsByEmail(permit.agentEmail)).filter(
-    (row) => row.status === "active" && row.id !== permit.id,
-  );
-  if (remaining.length === 0) {
-    await db.revokeSessionsForEmail(permit.agentEmail, Date.now());
+}
+
+export async function invitePermit(permitId: string, store?: AgentStore) {
+  const db = store ?? (await getAgentStore());
+  const permit = await db.getPermit(permitId);
+  if (!permit?.agentId) {
+    throw new AgentError("Assign this permit to an agent before inviting.");
   }
+  await inviteAgent(permit.agentId, db);
+}
+
+export async function revokePermit(permitId: string, store?: AgentStore) {
+  await assignPermit(permitId, null, store);
 }
 
 export async function saveDeliveryOverrides(
@@ -304,6 +422,7 @@ export async function submitDelivery(input: {
   const permit = await requireAgentPermit(input.email, input.permitId, db);
   const existing = await db.getDeliveryByNonce(nonce);
   if (existing) {
+    await requireAgentPermit(input.email, input.permitId, db);
     const same =
       existing.permitId === permit.id &&
       existing.deliveryDate === input.deliveryDate &&
@@ -346,8 +465,8 @@ export async function submitDelivery(input: {
     adults,
     juveniles,
     note: input.note?.trim() || null,
-    submittedByEmail: permit.agentEmail,
-    submittedByName: permit.agentName,
+    submittedByEmail: input.email,
+    submittedByName: (await db.getAgentByEmail(input.email))?.name ?? permit.agentName,
     submittedAt: (input.now ?? new Date()).toISOString(),
     status: "submitted",
     ...amounts,
@@ -380,7 +499,11 @@ export async function submitDelivery(input: {
     delivery,
     engagement.intake.tortoiseCount,
     settings.capacityOverride,
+    input.email,
   );
+  if (inserted === "forbidden") {
+    throw new AgentError("Permit not found.");
+  }
   if (inserted === "capacity") {
     throw new AgentError("This delivery would exceed reserved capacity across all permits on the engagement.");
   }

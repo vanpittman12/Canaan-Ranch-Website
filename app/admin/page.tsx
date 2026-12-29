@@ -92,7 +92,10 @@ export default async function AdminQueuePage({
           />
           <FilterLink href="/admin/drafts" active={false} label="Unfinished intakes" />
           {qboSetupEnabled() ? (
-            <FilterLink href="/admin/quickbooks" active={false} label="QuickBooks" />
+            <>
+              <FilterLink href="/admin/quickbooks" active={false} label="QuickBooks" />
+              <FilterLink href="/admin/agents" active={false} label="Canaan agents" />
+            </>
           ) : null}
         </div>
 

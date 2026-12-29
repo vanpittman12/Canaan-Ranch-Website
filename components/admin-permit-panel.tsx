@@ -2,6 +2,7 @@ import {
   confirmQboCustomer,
   addEngagementPermit,
   correctAdminDelivery,
+  assignEngagementPermit,
   inviteEngagementPermit,
   retryAdminInvoice,
   revokeEngagementPermit,
@@ -28,14 +29,21 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
   const mappedCustomer = connection
     ? await store.getCustomer(engagement.id, connection.realmId)
     : null;
+  const agents = (await store.listAgents()).filter((agent) => agent.status === "active");
   const portalOn = agentPortalEnabled();
 
   return (
     <section className="surface-card">
       <h2 className="type-h2 text-forest">FWC permits and deliveries</h2>
       <p className="mt-2 text-sm text-muted">
-        Add each FWC permit with the assigned agent. Invites go out only when the agent portal is
-        on.
+        Assign each FWC permit to a Canaan Preserve agent. This is not the buyer’s authorized agent
+        from the intake. Add agents on the Canaan agents page. Invites go out only when the agent
+        portal is on.
+      </p>
+      <p className="mt-2 text-sm">
+        <a className="text-forest underline" href="/admin/agents">
+          Manage Canaan agents
+        </a>
       </p>
 
       <AdminPortalForm action={addEngagementPermit.bind(null, engagement.id)} className="mt-4 space-y-3">
@@ -43,13 +51,16 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
           <span className="type-label">FWC permit number</span>
           <input id="permitNumber" className="field-control" name="permitNumber" required />
         </label>
-        <label className="block" htmlFor="agentName">
-          <span className="type-label">Agent name</span>
-          <input id="agentName" className="field-control" name="agentName" required />
-        </label>
-        <label className="block" htmlFor="agentEmail">
-          <span className="type-label">Agent email</span>
-          <input id="agentEmail" className="field-control" type="email" name="agentEmail" required />
+        <label className="block" htmlFor="agentId">
+          <span className="type-label">Canaan agent</span>
+          <select id="agentId" className="field-control" name="agentId" defaultValue="">
+            <option value="">Unassigned</option>
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} · {agent.email}
+              </option>
+            ))}
+          </select>
         </label>
         <button className="btn-secondary" type="submit">
           Add permit
@@ -60,18 +71,32 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
         {permits.map((permit) => (
           <li key={permit.id} className="rounded-[12px] border border-line p-4 text-sm">
             <p className="font-medium text-ink">
-              {permit.permitNumber} · {permit.agentName} · {permit.agentEmail}
+              {permit.permitNumber} · {permit.agentName || "Unassigned"}
+              {permit.agentEmail ? ` · ${permit.agentEmail}` : ""}
             </p>
             <p className="text-muted">
-              {permit.status}
-              {permit.invitedAt ? ` · invited ${formatEastern(permit.invitedAt)}` : ""}
+              {permit.agentId ? "Assigned" : "Needs reassigning"}
             </p>
             {permit.status === "active" ? (
-              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                {portalOn ? (
+              <div className="mt-3 space-y-2">
+                <form action={assignEngagementPermit.bind(null, permit.id, engagement.id)} className="flex flex-col gap-2 sm:flex-row">
+                  <select className="field-control" name="agentId" defaultValue={permit.agentId ?? ""}>
+                    <option value="">Unassigned</option>
+                    {agents.map((agent) => (
+                      <option key={agent.id} value={agent.id}>
+                        {agent.name} · {agent.email}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="btn-secondary" type="submit">
+                    Save assignment
+                  </button>
+                </form>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                {portalOn && permit.agentId ? (
                   <form action={inviteEngagementPermit.bind(null, permit.id, engagement.id)}>
                     <button className="btn-secondary" type="submit">
-                      {permit.invitedAt ? "Re-invite" : "Invite"}
+                      Invite agent
                     </button>
                   </form>
                 ) : (
@@ -79,9 +104,10 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
                 )}
                 <form action={revokeEngagementPermit.bind(null, permit.id, engagement.id)}>
                   <button className="btn-danger" type="submit">
-                    Revoke
+                    Unassign
                   </button>
                 </form>
+                </div>
               </div>
             ) : null}
           </li>

@@ -8,6 +8,7 @@ import path from "node:path";
 import { resolveStorageAdapter } from "../storage/resolve";
 import { AGENT_PORTAL_SCHEMA } from "./schema";
 import type {
+  AgentRecord,
   AgentSessionRecord,
   DeliveryAuditRecord,
   DeliveryRecord,
@@ -30,8 +31,14 @@ type D1Binding = {
 };
 
 export type AgentStore = {
+  listAgents(): Promise<AgentRecord[]>;
+  getAgent(id: string): Promise<AgentRecord | null>;
+  getAgentByEmail(email: string): Promise<AgentRecord | null>;
+  saveAgent(agent: AgentRecord): Promise<void>;
+  expireLoginTokensForEmail(email: string, now: number): Promise<void>;
   listPermits(engagementId: string): Promise<PermitRecord[]>;
   listPermitsByEmail(email: string): Promise<PermitRecord[]>;
+  listAllPermits(): Promise<PermitRecord[]>;
   getPermit(id: string): Promise<PermitRecord | null>;
   upsertPermit(permit: PermitRecord): Promise<void>;
   saveLoginToken(token: LoginTokenRecord): Promise<void>;
@@ -63,7 +70,8 @@ export type AgentStore = {
     delivery: DeliveryRecord,
     reserved: number,
     override: boolean,
-  ): Promise<"inserted" | "duplicate" | "capacity">;
+    agentEmail: string,
+  ): Promise<"inserted" | "duplicate" | "capacity" | "forbidden">;
   markVoided(id: string): Promise<DeliveryRecord | null>;
   applyCorrection(
     next: DeliveryRecord,
@@ -98,6 +106,7 @@ export type AgentStore = {
 };
 
 type MemoryData = {
+  agents: AgentRecord[];
   permits: PermitRecord[];
   tokens: LoginTokenRecord[];
   sessions: AgentSessionRecord[];
@@ -114,6 +123,7 @@ type MemoryData = {
 
 function emptyMemory(): MemoryData {
   return {
+    agents: [],
     permits: [],
     tokens: [],
     sessions: [],
@@ -191,14 +201,59 @@ function defaultSettings(engagementId: string): DeliverySettings {
 
 export function createMemoryAgentStore(): AgentStore {
   return {
+    async listAgents() {
+      return memory.agents.map((row) => ({ ...row }));
+    },
+    async getAgent(id) {
+      const row = memory.agents.find((item) => item.id === id);
+      return row ? { ...row } : null;
+    },
+    async getAgentByEmail(email) {
+      const row = memory.agents.find((item) => item.email === email);
+      return row ? { ...row } : null;
+    },
+    async saveAgent(agent) {
+      await withMemoryLock(async () => {
+        const clash = memory.agents.find((row) => row.email === agent.email && row.id !== agent.id);
+        if (clash) {
+          throw new Error("That email is already used by another agent.");
+        }
+        const index = memory.agents.findIndex((row) => row.id === agent.id);
+        if (index === -1) {
+          memory.agents.push({ ...agent });
+        } else {
+          memory.agents[index] = { ...agent };
+        }
+        await saveMemoryToDisk();
+      });
+    },
+    async expireLoginTokensForEmail(email, now) {
+      await withMemoryLock(async () => {
+        for (const token of memory.tokens) {
+          if (token.email === email && !token.usedAt) {
+            token.usedAt = now;
+          }
+        }
+        await saveMemoryToDisk();
+      });
+    },
     async listPermits(engagementId) {
-      return memory.permits.filter((row) => row.engagementId === engagementId);
+      return memory.permits.filter((row) => row.engagementId === engagementId).map((row) => hydratePermit(row));
+    },
+    async listAllPermits() {
+      return memory.permits.map((row) => hydratePermit(row));
     },
     async listPermitsByEmail(email) {
-      return memory.permits.filter((row) => row.agentEmail === email);
+      return memory.permits
+        .filter((row) => {
+          const agent = memory.agents.find((item) => item.id === row.agentId);
+          return agent?.status === "active" && agent.email === email;
+        })
+        .map((row) => hydratePermit(row));
     },
     async getPermit(id) {
-      return memory.permits.find((row) => row.id === id) ?? null;
+      const row = memory.permits.find((item) => item.id === id);
+      return row ? hydratePermit(row) : null;
     },
     async upsertPermit(permit) {
       await withMemoryLock(async () => {
@@ -399,10 +454,15 @@ export function createMemoryAgentStore(): AgentStore {
         await saveMemoryToDisk();
       });
     },
-    async recordDelivery(delivery, reserved, override) {
+    async recordDelivery(delivery, reserved, override, agentEmail) {
       return withMemoryLock(async () => {
         if (memory.deliveries.some((row) => row.submitNonce === delivery.submitNonce)) {
           return "duplicate";
+        }
+        const permit = memory.permits.find((row) => row.id === delivery.permitId);
+        const agent = memory.agents.find((row) => row.id === permit?.agentId);
+        if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
+          return "forbidden";
         }
         const accepted = memory.deliveries
           .filter((row) => row.engagementId === delivery.engagementId && row.status !== "voided")
@@ -628,13 +688,35 @@ function asBool(value: unknown) {
   return Number(value) === 1;
 }
 
+function hydratePermit(row: PermitRecord): PermitRecord {
+  const agent = memory.agents.find((item) => item.id === row.agentId);
+  return {
+    ...row,
+    agentName: agent?.name ?? "",
+    agentEmail: agent?.email ?? "",
+  };
+}
+
+function agentFromDb(row: Record<string, unknown>): AgentRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email_normalized),
+    status: row.status === "inactive" ? "inactive" : "active",
+    invitedAt: row.invited_at ? String(row.invited_at) : null,
+    deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
 function permitFromDb(row: Record<string, unknown>): PermitRecord {
   return {
     id: String(row.id),
     engagementId: String(row.engagement_id),
     permitNumber: String(row.permit_number),
-    agentName: String(row.agent_name),
-    agentEmail: String(row.agent_email),
+    agentId: row.agent_id ? String(row.agent_id) : null,
+    agentName: String(row.agent_name ?? ""),
+    agentEmail: String(row.agent_email ?? ""),
     status: row.status === "revoked" ? "revoked" : "active",
     invitedAt: row.invited_at ? String(row.invited_at) : null,
     revokedAt: row.revoked_at ? String(row.revoked_at) : null,
@@ -712,39 +794,116 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
   };
 
   return {
+    async listAgents() {
+      await ensure();
+      const { results } = await db.prepare(`SELECT * FROM agents ORDER BY name`).all();
+      return results.map(agentFromDb);
+    },
+    async getAgent(id) {
+      await ensure();
+      const row = await db.prepare(`SELECT * FROM agents WHERE id = ?`).bind(id).first();
+      return row ? agentFromDb(row) : null;
+    },
+    async getAgentByEmail(email) {
+      await ensure();
+      const row = await db.prepare(`SELECT * FROM agents WHERE email_normalized = ?`).bind(email).first();
+      return row ? agentFromDb(row) : null;
+    },
+    async saveAgent(agent) {
+      await ensure();
+      try {
+        await db
+          .prepare(
+            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at`,
+          )
+          .bind(
+            agent.id,
+            agent.name,
+            agent.email,
+            agent.email,
+            agent.status,
+            agent.invitedAt,
+            agent.deactivatedAt,
+            agent.createdAt,
+          )
+          .run();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/UNIQUE|constraint/i.test(message)) {
+          throw new Error("That email is already used by another agent.");
+        }
+        throw error;
+      }
+    },
+    async expireLoginTokensForEmail(email, now) {
+      await ensure();
+      await db
+        .prepare(`UPDATE agent_login_tokens SET used_at = ? WHERE email = ? AND used_at IS NULL`)
+        .bind(now, email)
+        .run();
+    },
     async listPermits(engagementId) {
       await ensure();
       const { results } = await db
-        .prepare(`SELECT * FROM engagement_permits WHERE engagement_id = ? ORDER BY created_at`)
+        .prepare(
+          `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
+           FROM engagement_permits p LEFT JOIN agents a ON a.id = p.agent_id
+           WHERE p.engagement_id = ? ORDER BY p.created_at`,
+        )
         .bind(engagementId)
+        .all();
+      return results.map(permitFromDb);
+    },
+    async listAllPermits() {
+      await ensure();
+      const { results } = await db
+        .prepare(
+          `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
+           FROM engagement_permits p LEFT JOIN agents a ON a.id = p.agent_id
+           ORDER BY p.created_at`,
+        )
         .all();
       return results.map(permitFromDb);
     },
     async listPermitsByEmail(email) {
       await ensure();
       const { results } = await db
-        .prepare(`SELECT * FROM engagement_permits WHERE agent_email = ?`)
+        .prepare(
+          `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
+           FROM engagement_permits p JOIN agents a ON a.id = p.agent_id
+           WHERE a.email_normalized = ? AND a.status = 'active'`,
+        )
         .bind(email)
         .all();
       return results.map(permitFromDb);
     },
     async getPermit(id) {
       await ensure();
-      const row = await db.prepare(`SELECT * FROM engagement_permits WHERE id = ?`).bind(id).first();
+      const row = await db
+        .prepare(
+          `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
+           FROM engagement_permits p LEFT JOIN agents a ON a.id = p.agent_id
+           WHERE p.id = ?`,
+        )
+        .bind(id)
+        .first();
       return row ? permitFromDb(row) : null;
     },
     async upsertPermit(permit) {
       await ensure();
       await db
         .prepare(
-          `INSERT INTO engagement_permits (id, engagement_id, permit_number, agent_name, agent_email, status, invited_at, revoked_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET permit_number=excluded.permit_number, agent_name=excluded.agent_name, agent_email=excluded.agent_email, status=excluded.status, invited_at=excluded.invited_at, revoked_at=excluded.revoked_at`,
+          `INSERT INTO engagement_permits (id, engagement_id, permit_number, agent_id, agent_name, agent_email, status, invited_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET permit_number=excluded.permit_number, agent_id=excluded.agent_id, agent_name=excluded.agent_name, agent_email=excluded.agent_email, status=excluded.status, invited_at=excluded.invited_at, revoked_at=excluded.revoked_at`,
         )
         .bind(
           permit.id,
           permit.engagementId,
           permit.permitNumber,
+          permit.agentId,
           permit.agentName,
           permit.agentEmail,
           permit.status,
@@ -1119,7 +1278,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         .bind(Date.now(), id, lockOwner)
         .run();
     },
-    async recordDelivery(delivery, reserved, override) {
+    async recordDelivery(delivery, reserved, override, agentEmail) {
       await ensure();
       await this.ensureCapacity(delivery.engagementId, reserved);
       try {
@@ -1135,10 +1294,14 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
               invoice_desired, row_version
             )
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            WHERE ? = 1 OR (
+            WHERE EXISTS (
+              SELECT 1 FROM engagement_permits p
+              JOIN agents a ON a.id = p.agent_id
+              WHERE p.id = ? AND p.status = 'active' AND a.status = 'active' AND a.email_normalized = ?
+            ) AND (? = 1 OR (
               SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
               WHERE engagement_id = ? AND status != 'voided'
-            ) + ? <= ?`,
+            ) + ? <= ?)`,
           )
           .bind(
             delivery.id,
@@ -1178,6 +1341,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             delivery.qboRealmId,
             delivery.invoiceDesired,
             delivery.rowVersion,
+            delivery.permitId,
+            agentEmail,
             override ? 1 : 0,
             delivery.engagementId,
             delivery.adults + delivery.juveniles,
@@ -1185,6 +1350,11 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           )
           .run();
         if ((result.meta?.changes ?? 0) === 0) {
+          const permit = await this.getPermit(delivery.permitId);
+          const agent = permit?.agentId ? await this.getAgent(permit.agentId) : null;
+          if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
+            return "forbidden";
+          }
           return "capacity";
         }
         return "inserted";

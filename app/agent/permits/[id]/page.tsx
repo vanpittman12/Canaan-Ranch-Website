@@ -46,8 +46,8 @@ export default async function AgentPermitPage({
         </Link>
         <h1 className="type-h1 mt-4 text-forest">Permit {permit.permitNumber}</h1>
         <p className="mt-2 text-sm text-muted">
-          {engagement.reference}. Record adults and juveniles accepted at the site. You cannot edit
-          a delivery after you submit it.
+          {engagement.intake.buyerLegalName} · {engagement.reference}. Record adults and juveniles
+          accepted at the site. You cannot edit a delivery after you submit it.
         </p>
         <div className="mt-8">
           <AgentDeliveryForm

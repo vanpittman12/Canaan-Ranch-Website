@@ -1,4 +1,15 @@
 export type PermitStatus = "active" | "revoked";
+export type AgentStatus = "active" | "inactive";
+
+export type AgentRecord = {
+  id: string;
+  name: string;
+  email: string;
+  status: AgentStatus;
+  invitedAt: string | null;
+  deactivatedAt: string | null;
+  createdAt: string;
+};
 export type DeliveryStatus = "submitted" | "corrected" | "voided";
 export type InvoiceStatus =
   | "pending"
@@ -13,6 +24,7 @@ export type PermitRecord = {
   id: string;
   engagementId: string;
   permitNumber: string;
+  agentId: string | null;
   agentName: string;
   agentEmail: string;
   status: PermitStatus;

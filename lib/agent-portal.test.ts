@@ -14,6 +14,7 @@ import {
   readAgentSession,
   requestAgentSignInLink,
   retryDueInvoices,
+  deactivateAgent,
   revokePermit,
   saveDeliveryOverrides,
   snapshotAmounts,
@@ -165,6 +166,9 @@ describe("agent portal and QuickBooks invoices", () => {
     ).rejects.toThrow(/Permit not found/);
 
     await revokePermit(a.id);
+    expect((await readAgentSession(sessionToken))?.permits).toEqual([]);
+    const agent = await (await getAgentStore()).getAgentByEmail("a@agent.example");
+    await deactivateAgent(agent!.id);
     expect(await readAgentSession(sessionToken)).toBeNull();
   });
 

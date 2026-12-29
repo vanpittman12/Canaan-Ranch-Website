@@ -3,12 +3,24 @@
 -- works if this migration has not been applied remotely. Additive only:
 -- existing engagements payloads are unchanged.
 
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  email_normalized TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  invited_at TEXT,
+  deactivated_at TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS engagement_permits (
   id TEXT PRIMARY KEY,
   engagement_id TEXT NOT NULL,
   permit_number TEXT NOT NULL,
-  agent_name TEXT NOT NULL,
-  agent_email TEXT NOT NULL,
+  agent_id TEXT,
+  agent_name TEXT NOT NULL DEFAULT '',
+  agent_email TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL,
   invited_at TEXT,
   revoked_at TEXT,
@@ -16,7 +28,7 @@ CREATE TABLE IF NOT EXISTS engagement_permits (
   UNIQUE (engagement_id, permit_number)
 );
 
-CREATE INDEX IF NOT EXISTS engagement_permits_email ON engagement_permits(agent_email);
+CREATE INDEX IF NOT EXISTS engagement_permits_agent ON engagement_permits(agent_id);
 CREATE INDEX IF NOT EXISTS engagement_permits_engagement ON engagement_permits(engagement_id);
 
 CREATE TABLE IF NOT EXISTS agent_login_tokens (
