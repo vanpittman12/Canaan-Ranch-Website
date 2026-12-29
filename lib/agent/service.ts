@@ -1,6 +1,6 @@
 import { brand } from "../brand";
 import { assertDeliveryDate, engagementExpiration } from "./dates";
-import { escapeQboQueryValue, sanitizeCustomerDisplayName } from "../qbo/customer-name";
+import { distinctCustomerDisplayName, escapeQboQueryValue, sanitizeCustomerDisplayName } from "../qbo/customer-name";
 import { getEngagement } from "../store";
 import type { Engagement } from "../types";
 import { agentPortalEnabled, qboSetupEnabled } from "../feature-flags";
@@ -20,9 +20,11 @@ import {
   defaultQboHttp,
   exchangeAuthorizationCode,
   invoiceUrlFor,
+  isQboNotFound,
   qboCreateCustomer,
   qboCreateInvoice,
   qboQuery,
+  qboReadCustomer,
   qboReadInvoice,
   qboUpdateInvoice,
   qboVoidInvoice,
@@ -475,6 +477,81 @@ async function ensureAccessToken(store: AgentStore, http: QboHttp) {
   }
 }
 
+async function findCustomerByName(
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  displayName: string,
+  http: QboHttp,
+) {
+  const queried = await qboQuery<{
+    QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string; PrimaryEmailAddr?: { Address?: string } }> };
+  }>(
+    connection,
+    accessToken,
+    `SELECT * FROM Customer WHERE DisplayName = '${escapeQboQueryValue(displayName)}'`,
+    http,
+  );
+  return queried.QueryResponse?.Customer?.[0] ?? null;
+}
+
+async function createMappedCustomer(
+  store: AgentStore,
+  engagement: Engagement,
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  displayName: string,
+  requestId: string,
+  http: QboHttp,
+  reuseExisting = false,
+) {
+  const existing = await findCustomerByName(connection, accessToken, displayName, http);
+  if (existing) {
+    if (!reuseExisting) {
+      throw new AgentError(
+        "QuickBooks customer match is not certain. Choose the customer or confirm creating a new one in admin.",
+      );
+    }
+    await store.saveCustomer({
+      engagementId: engagement.id,
+      realmId: connection.realmId,
+      customerId: existing.Id,
+      displayName: existing.DisplayName,
+    });
+    return existing.Id;
+  }
+  try {
+    const created = await qboCreateCustomer(
+      connection,
+      accessToken,
+      displayName,
+      engagement.intake.buyerEmail || null,
+      requestId,
+      http,
+    );
+    await store.saveCustomer({
+      engagementId: engagement.id,
+      realmId: connection.realmId,
+      customerId: created.Id,
+      displayName: created.DisplayName,
+    });
+    return created.Id;
+  } catch (error) {
+    if (reuseExisting) {
+      const again = await findCustomerByName(connection, accessToken, displayName, http);
+      if (again) {
+        await store.saveCustomer({
+          engagementId: engagement.id,
+          realmId: connection.realmId,
+          customerId: again.Id,
+          displayName: again.DisplayName,
+        });
+        return again.Id;
+      }
+    }
+    throw error;
+  }
+}
+
 async function matchOrCreateCustomer(
   store: AgentStore,
   engagement: Engagement,
@@ -486,19 +563,23 @@ async function matchOrCreateCustomer(
   if (mapped && mapped.realmId === connection.realmId && mapped.customerId) {
     return mapped.customerId;
   }
+  if (mapped?.displayName === "__create_new__") {
+    return createMappedCustomer(
+      store,
+      engagement,
+      connection,
+      accessToken,
+      distinctCustomerDisplayName(engagement.intake.buyerLegalName, engagement.reference),
+      `new${engagement.id.replace(/-/g, "").slice(0, 40)}`,
+      http,
+      true,
+    );
+  }
   const displayName = sanitizeCustomerDisplayName(
     engagement.intake.buyerLegalName,
     engagement.reference,
   );
-  const queried = await qboQuery<{
-    QueryResponse?: { Customer?: Array<{ Id: string; DisplayName: string; PrimaryEmailAddr?: { Address?: string } }> };
-  }>(
-    connection,
-    accessToken,
-    `SELECT * FROM Customer WHERE DisplayName = '${escapeQboQueryValue(displayName)}'`,
-    http,
-  );
-  const found = queried.QueryResponse?.Customer?.[0];
+  const found = await findCustomerByName(connection, accessToken, displayName, http);
   if (found) {
     const foundEmail = found.PrimaryEmailAddr?.Address?.trim().toLowerCase() ?? "";
     const buyerEmail = engagement.intake.buyerEmail.trim().toLowerCase();
@@ -516,26 +597,54 @@ async function matchOrCreateCustomer(
     return found.Id;
   }
   try {
-    const created = await qboCreateCustomer(
+    return await createMappedCustomer(
+      store,
+      engagement,
       connection,
       accessToken,
       displayName,
-      engagement.intake.buyerEmail || null,
       `cust${engagement.id.replace(/-/g, "").slice(0, 40)}`,
       http,
     );
-    await store.saveCustomer({
-      engagementId: engagement.id,
-      realmId: connection.realmId,
-      customerId: created.Id,
-      displayName: created.DisplayName,
-    });
-    return created.Id;
-  } catch {
-    throw new AgentError(
-      "QuickBooks customer match is not certain. Choose the customer or confirm creating a new one in admin.",
-    );
+  } catch (error) {
+    if (error instanceof AgentError) {
+      throw error;
+    }
+    const message = error instanceof Error ? error.message : "";
+    if (/duplicate name/i.test(message)) {
+      throw new AgentError(
+        "QuickBooks customer match is not certain. Choose the customer or confirm creating a new one in admin.",
+      );
+    }
+    throw error;
   }
+}
+
+async function readInvoiceOrMissing(
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  invoiceId: string,
+  http: QboHttp,
+) {
+  try {
+    return await qboReadInvoice(connection, accessToken, invoiceId, http);
+  } catch (error) {
+    if (isQboNotFound(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function invoiceRequestIdFor(delivery: DeliveryRecord) {
+  if (delivery.rowVersion <= 1) {
+    return delivery.invoiceRequestId;
+  }
+  return `v${delivery.rowVersion}${delivery.invoiceRequestId}`.slice(0, 50);
+}
+
+function invoiceAmountsMatch(invoice: { TotalAmt?: number }, delivery: DeliveryRecord) {
+  return invoice.TotalAmt == null || Number(invoice.TotalAmt) === delivery.totalAmount;
 }
 
 function invoiceDocNumber(delivery: DeliveryRecord) {
@@ -634,8 +743,11 @@ export async function createInvoiceForDelivery(
     const docNumber = invoiceDocNumber(delivery);
     let invoice =
       delivery.invoiceId && (!delivery.qboRealmId || delivery.qboRealmId === connection.realmId)
-        ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+        ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
         : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (!invoice && delivery.invoiceId) {
+      invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    }
     if (!invoice) {
       try {
         invoice = await qboCreateInvoice(
@@ -760,9 +872,12 @@ async function settleVoidInvoice(
   try {
     const { connection, accessToken } = await ensureAccessToken(db, http);
     const docNumber = invoiceDocNumber(delivery);
-    const invoice = delivery.invoiceId
-      ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+    let invoice = delivery.invoiceId
+      ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
       : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (!invoice && delivery.invoiceId) {
+      invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    }
     if (!invoice) {
       return finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "none",
@@ -770,13 +885,29 @@ async function settleVoidInvoice(
         invoiceError: null,
       });
     }
-    if (invoiceIsLiveLocked(invoice)) {
+    if (invoice.TotalAmt === 0) {
       return finishInvoiceWork(db, delivery, lockOwner, {
+        invoiceDesired: "none",
+        invoiceStatus: "voided",
+        invoiceId: invoice.Id,
+        invoiceSyncToken: invoice.SyncToken,
+        invoiceError: null,
+      });
+    }
+    if (invoiceIsLiveLocked(invoice)) {
+      const saved = await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "manual",
         invoiceStatus: "manual",
         invoiceId: invoice.Id,
         invoiceError: "This invoice was already sent or paid. Void it in QuickBooks.",
       });
+      if (engagement && (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString()))) {
+        await notifyVanProblem(
+          `Handle invoice in QuickBooks — ${engagement.reference}`,
+          `Delivery ${delivery.id} was voided, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Void or credit it in QuickBooks. The invoice was left unchanged.`,
+        );
+      }
+      return saved;
     }
     const voided = await qboVoidInvoice(
       connection,
@@ -832,23 +963,33 @@ async function settleUpdatedInvoice(
         : await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
     const docNumber = invoiceDocNumber(delivery);
     let invoice = delivery.invoiceId
-      ? await qboReadInvoice(connection, accessToken, delivery.invoiceId, http).catch(() => null)
+      ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
       : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (!invoice) {
+      invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    }
     if (!invoice) {
       invoice = await qboCreateInvoice(
         connection,
         accessToken,
         invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName),
-        delivery.invoiceRequestId,
+        invoiceRequestIdFor(delivery),
         http,
       );
     } else if (invoiceIsLiveLocked(invoice)) {
-      return finishInvoiceWork(db, delivery, lockOwner, {
+      const saved = await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "manual",
         invoiceStatus: "manual",
         invoiceError: "This invoice was already sent or paid. Update it in QuickBooks.",
       });
-    } else {
+      if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+        await notifyVanProblem(
+          `Handle invoice in QuickBooks — ${engagement.reference}`,
+          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Update it in QuickBooks. The invoice was left unchanged.`,
+        );
+      }
+      return saved;
+    } else if (!invoiceAmountsMatch(invoice, delivery)) {
       invoice = await qboUpdateInvoice(
         connection,
         accessToken,
@@ -861,6 +1002,9 @@ async function settleUpdatedInvoice(
         `upd${delivery.id.replace(/-/g, "").slice(0, 40)}${delivery.rowVersion}`.slice(0, 50),
         http,
       );
+    }
+    if (!invoiceAmountsMatch(invoice, delivery)) {
+      throw new Error("QuickBooks invoice amounts do not match the corrected delivery.");
     }
     const latest = await db.getDelivery(delivery.id);
     if (!latest || latest.rowVersion !== delivery.rowVersion || latest.status === "voided") {
@@ -1173,6 +1317,70 @@ export async function saveQboIncomeItem(itemId: string, itemName: string, store?
     throw new AgentError("Connect QuickBooks first.");
   }
   await db.saveQboConnection({ ...connection, incomeItemId: itemId, incomeItemName: itemName });
+}
+
+export async function lookupQboCustomer(
+  customerId: string,
+  store?: AgentStore,
+  http?: QboHttp,
+) {
+  const db = store ?? (await getAgentStore());
+  const client = http ?? defaultQboHttp();
+  const { connection, accessToken } = await ensureAccessToken(db, client);
+  try {
+    return await qboReadCustomer(connection, accessToken, customerId, client);
+  } catch (error) {
+    if (isQboNotFound(error)) {
+      throw new AgentError("That QuickBooks customer id was not found in the connected company.");
+    }
+    throw error;
+  }
+}
+
+export async function saveConfirmedQboCustomer(input: {
+  engagementId: string;
+  customerId: string;
+  store?: AgentStore;
+  http?: QboHttp;
+}) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
+  const customer = await lookupQboCustomer(input.customerId, input.store, input.http);
+  const db = input.store ?? (await getAgentStore());
+  const connection = await db.getQboConnection();
+  if (!connection) {
+    throw new AgentError("Connect QuickBooks first.");
+  }
+  await db.saveCustomer({
+    engagementId: input.engagementId,
+    realmId: connection.realmId,
+    customerId: customer.Id,
+    displayName: customer.DisplayName,
+  });
+  return customer;
+}
+
+export async function requestCreateNewQboCustomer(engagementId: string, store?: AgentStore) {
+  if (!agentPortalEnabled()) {
+    throw new AgentError("The agent portal is switched off.");
+  }
+  const db = store ?? (await getAgentStore());
+  const connection = await db.getQboConnection();
+  if (!connection || connection.status !== "connected") {
+    throw new AgentError("Connect QuickBooks first.");
+  }
+  const existing = await db.getCustomer(engagementId, connection.realmId);
+  if (existing?.customerId) {
+    return existing;
+  }
+  await db.saveCustomer({
+    engagementId,
+    realmId: connection.realmId,
+    customerId: "",
+    displayName: "__create_new__",
+  });
+  return db.getCustomer(engagementId, connection.realmId);
 }
 
 export async function listQboItems(store?: AgentStore, http?: QboHttp) {

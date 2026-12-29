@@ -114,16 +114,28 @@ export async function handleQboMockRequest(
     const id = url.pathname.split("/").pop()!;
     const invoice = state.invoices.find((row) => row.Id === id);
     if (!invoice) {
-      return json(400, { Fault: { Error: [{ Message: "Invoice not found" }] } });
+      return json(400, { Fault: { Error: [{ Message: "Object Not Found", code: "610" }] } });
     }
     return json(200, { Invoice: invoice });
+  }
+
+  if (method === "GET" && /\/customer\/[^/]+$/.test(url.pathname)) {
+    const id = url.pathname.split("/").pop()!;
+    const customer = state.customers.find((row) => row.Id === id);
+    if (!customer) {
+      return json(400, { Fault: { Error: [{ Message: "Object Not Found", code: "610" }] } });
+    }
+    return json(200, { Customer: customer });
   }
 
   if (method === "POST" && url.pathname.endsWith("/invoice") && operation === "void") {
     const body = JSON.parse(String(init?.body ?? "{}")) as { Id: string; SyncToken: string };
     const invoice = state.invoices.find((row) => row.Id === body.Id);
     if (!invoice) {
-      return json(400, { Fault: { Error: [{ Message: "Invoice not found" }] } });
+      return json(400, { Fault: { Error: [{ Message: "Object Not Found", code: "610" }] } });
+    }
+    if (body.SyncToken !== invoice.SyncToken) {
+      return json(400, { Fault: { Error: [{ Message: "Stale Object", code: "5010" }] } });
     }
     invoice.voided = true;
     invoice.TotalAmt = 0;
@@ -155,7 +167,10 @@ export async function handleQboMockRequest(
     if (body.Id) {
       const invoice = state.invoices.find((row) => row.Id === body.Id);
       if (!invoice) {
-        return json(400, { Fault: { Error: [{ Message: "Invoice not found" }] } });
+        return json(400, { Fault: { Error: [{ Message: "Object Not Found", code: "610" }] } });
+      }
+      if (body.SyncToken !== invoice.SyncToken) {
+        return json(400, { Fault: { Error: [{ Message: "Stale Object", code: "5010" }] } });
       }
       if (invoice.EmailStatus === "EmailSent" || invoice.Balance < invoice.TotalAmt) {
         return json(400, { Fault: { Error: [{ Message: "Invoice is sent or paid" }] } });
@@ -229,9 +244,12 @@ function handleQuery(query: string, state: QboMockState) {
   const q = query.replace(/\s+/g, " ");
   if (/FROM Customer/i.test(q)) {
     const name = q.match(/DisplayName = '([^']*)'/i)?.[1];
-    const rows = name
-      ? state.customers.filter((row) => row.DisplayName === name)
-      : state.customers;
+    const id = q.match(/Id = '([^']*)'/i)?.[1];
+    const rows = id
+      ? state.customers.filter((row) => row.Id === id)
+      : name
+        ? state.customers.filter((row) => row.DisplayName === name)
+        : state.customers;
     return json(200, { QueryResponse: { Customer: rows } });
   }
   if (/FROM Item/i.test(q)) {

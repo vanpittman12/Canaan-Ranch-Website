@@ -18,6 +18,17 @@ export function AdminPortalForm({
   return (
     <form action={formAction} className={className}>
       {state.error ? <p className="text-sm text-terracotta">{state.error}</p> : null}
+      {state.customerPreview ? (
+        <div className="space-y-2 text-sm">
+          <p>
+            QuickBooks customer {state.customerPreview.id}: {state.customerPreview.name}
+          </p>
+          <input type="hidden" name="confirmCustomerId" value={state.customerPreview.id} />
+          <button className="btn-secondary" type="submit" disabled={pending}>
+            Confirm this customer
+          </button>
+        </div>
+      ) : null}
       <fieldset disabled={pending} className="space-y-3">
         {children}
       </fieldset>

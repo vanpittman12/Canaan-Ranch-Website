@@ -25,6 +25,33 @@ export type QboInvoice = {
   PrivateNote?: string;
 };
 
+export class QboRequestError extends Error {
+  status: number;
+  body: string;
+  notFound: boolean;
+  constructor(message: string, status: number, body: string) {
+    super(message);
+    this.status = status;
+    this.body = body;
+    this.notFound = isQboNotFoundBody(status, body);
+  }
+}
+
+export function isQboNotFoundBody(status: number, body: string) {
+  if (status !== 400 && status !== 404) {
+    return false;
+  }
+  return /object not found|not found|"code"\s*:\s*"?610"?/i.test(body);
+}
+
+export function isQboNotFound(error: unknown) {
+  return error instanceof QboRequestError && error.notFound;
+}
+
+function qboFailure(kind: string, status: number, body: string) {
+  return new QboRequestError(`QuickBooks ${kind} failed (${status}): ${body.slice(0, 200)}`, status, body);
+}
+
 export type QboItem = { Id: string; Name: string; Type?: string };
 
 function defaultHttp(): QboHttp {
@@ -189,7 +216,7 @@ export async function qboQuery<T>(
   const response = await apiFetch(connection, path, { method: "GET" }, accessToken, http);
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`QuickBooks query failed (${response.status}): ${body.slice(0, 200)}`);
+    throw qboFailure("query", response.status, body);
   }
   return JSON.parse(body) as T;
 }
@@ -215,7 +242,7 @@ export async function qboCreateInvoice(
   );
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`QuickBooks invoice create failed (${response.status}): ${body.slice(0, 200)}`);
+    throw qboFailure("invoice create", response.status, body);
   }
   const parsed = JSON.parse(body) as { Invoice: QboInvoice };
   return parsed.Invoice;
@@ -241,7 +268,7 @@ export async function qboReadInvoice(
   const response = await apiFetch(connection, path, { method: "GET" }, accessToken, http);
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`QuickBooks invoice read failed (${response.status}): ${body.slice(0, 200)}`);
+    throw qboFailure("invoice read", response.status, body);
   }
   return (JSON.parse(body) as { Invoice: QboInvoice }).Invoice;
 }
@@ -267,7 +294,7 @@ export async function qboVoidInvoice(
   );
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`QuickBooks invoice void failed (${response.status}): ${body.slice(0, 200)}`);
+    throw qboFailure("invoice void", response.status, body);
   }
   return (JSON.parse(body) as { Invoice: QboInvoice }).Invoice;
 }
@@ -298,9 +325,25 @@ export async function qboCreateCustomer(
   );
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`QuickBooks customer create failed (${response.status}): ${body.slice(0, 200)}`);
+    throw qboFailure("customer create", response.status, body);
   }
   return (JSON.parse(body) as { Customer: { Id: string; DisplayName: string } }).Customer;
+}
+
+export async function qboReadCustomer(
+  connection: QboConnectionRecord,
+  accessToken: string,
+  customerId: string,
+  http: QboHttp = defaultHttp(),
+) {
+  const path = `/v3/company/${connection.realmId}/customer/${customerId}?minorversion=${QBO_MINOR_VERSION}`;
+  const response = await apiFetch(connection, path, { method: "GET" }, accessToken, http);
+  const body = await response.text();
+  if (!response.ok) {
+    throw qboFailure("customer read", response.status, body);
+  }
+  return (JSON.parse(body) as { Customer: { Id: string; DisplayName: string; PrimaryEmailAddr?: { Address?: string } } })
+    .Customer;
 }
 
 export async function decryptAccessToken(connection: QboConnectionRecord) {

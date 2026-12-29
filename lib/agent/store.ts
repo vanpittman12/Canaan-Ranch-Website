@@ -71,6 +71,7 @@ export type AgentStore = {
     override: boolean,
   ): Promise<"ok" | "capacity" | "missing">;
   claimInvoiceWork(id: string, now: number, owner: string, ttlMs: number): Promise<DeliveryRecord | null>;
+  queueInvoiceRetry(id: string, now: number): Promise<void>;
   listDueInvoices(now: number, limit: number): Promise<DeliveryRecord[]>;
   addAudit(row: DeliveryAuditRecord): Promise<void>;
   listAudit(deliveryId: string): Promise<DeliveryAuditRecord[]>;
@@ -454,6 +455,19 @@ export function createMemoryAgentStore(): AgentStore {
         }
         await saveMemoryToDisk();
         return "ok";
+      });
+    },
+    async queueInvoiceRetry(id, now) {
+      await withMemoryLock(async () => {
+        const row = memory.deliveries.find((item) => item.id === id);
+        if (!row || !["create", "update", "void"].includes(row.invoiceDesired)) {
+          return;
+        }
+        if (row.invoiceStatus === "failed") {
+          row.invoiceStatus = "pending";
+        }
+        row.invoiceNextRetryAt = now;
+        await saveMemoryToDisk();
       });
     },
     async claimInvoiceWork(id, now, owner, ttlMs) {
@@ -1187,6 +1201,17 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         return "missing";
       }
       return "capacity";
+    },
+    async queueInvoiceRetry(id, now) {
+      await ensure();
+      await db
+        .prepare(
+          `UPDATE deliveries SET invoice_next_retry_at = ?,
+             invoice_status = CASE WHEN invoice_status = 'failed' THEN 'pending' ELSE invoice_status END
+           WHERE id = ? AND invoice_desired IN ('create', 'update', 'void')`,
+        )
+        .bind(now, id)
+        .run();
     },
     async claimInvoiceWork(id, now, owner, ttlMs) {
       await ensure();

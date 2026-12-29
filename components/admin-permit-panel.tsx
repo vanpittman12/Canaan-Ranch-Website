@@ -19,11 +19,15 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
     return null;
   }
   const store = await getAgentStore();
-  const [permits, deliveries, settings] = await Promise.all([
+  const [permits, deliveries, settings, connection] = await Promise.all([
     store.listPermits(engagement.id),
     store.listDeliveries(engagement.id),
     store.getSettings(engagement.id),
+    store.getQboConnection(),
   ]);
+  const mappedCustomer = connection
+    ? await store.getCustomer(engagement.id, connection.realmId)
+    : null;
   const portalOn = agentPortalEnabled();
 
   return (
@@ -106,19 +110,28 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
         </button>
       </AdminPortalForm>
 
-      <AdminPortalForm action={confirmQboCustomer.bind(null, engagement.id)} className="mt-6 space-y-3 border-t border-line pt-5">
-        <p className="text-sm font-medium text-ink">QuickBooks customer</p>
-        <p className="text-sm text-muted">
-          If a name match is not certain, enter the QuickBooks customer id, or type new to create one.
-        </p>
-        <label className="block" htmlFor="customerChoice">
-          <span className="type-label">Customer id or new</span>
-          <input id="customerChoice" className="field-control" name="customerChoice" />
-        </label>
-        <button className="btn-secondary" type="submit">
-          Save customer choice
-        </button>
-      </AdminPortalForm>
+      {agentPortalEnabled() ? (
+        <AdminPortalForm action={confirmQboCustomer.bind(null, engagement.id)} className="mt-6 space-y-3 border-t border-line pt-5">
+          <p className="text-sm font-medium text-ink">QuickBooks customer</p>
+          <p className="text-sm text-muted">
+            If a name match is not certain, enter the QuickBooks customer id to look it up, or type new to create one.
+          </p>
+          {mappedCustomer?.customerId ? (
+            <p className="text-sm text-ink">
+              Saved customer {mappedCustomer.customerId}: {mappedCustomer.displayName}
+            </p>
+          ) : mappedCustomer?.displayName === "__create_new__" ? (
+            <p className="text-sm text-ink">A new QuickBooks customer will be created for this buyer.</p>
+          ) : null}
+          <label className="block" htmlFor="customerChoice">
+            <span className="type-label">Customer id or new</span>
+            <input id="customerChoice" className="field-control" name="customerChoice" />
+          </label>
+          <button className="btn-secondary" type="submit">
+            Look up customer
+          </button>
+        </AdminPortalForm>
+      ) : null}
 
       <div className="mt-6 border-t border-line pt-5">
         <h3 className="font-medium text-forest">Deliveries and invoices</h3>

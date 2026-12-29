@@ -18,11 +18,17 @@ import {
   startQboConnect,
   voidDelivery,
   createInvoiceForDelivery,
+  lookupQboCustomer,
+  requestCreateNewQboCustomer,
+  saveConfirmedQboCustomer,
 } from "@/lib/agent/service";
 import { qboEnvironment } from "@/lib/qbo/config";
 import { getAgentStore } from "@/lib/agent/store";
 
-export type AdminPortalState = { error?: string };
+export type AdminPortalState = {
+  error?: string;
+  customerPreview?: { id: string; name: string };
+};
 
 function requireSetup() {
   if (!qboSetupEnabled()) {
@@ -218,30 +224,27 @@ export async function confirmQboCustomer(
 ): Promise<AdminPortalState> {
   await requireAdmin();
   try {
+    requireSetup();
     requirePortal();
-    const store = await getAgentStore();
-    const connection = await store.getQboConnection();
-    if (!connection || connection.status !== "connected") {
-      return { error: "Connect QuickBooks first." };
-    }
+    const confirmId = String(formData.get("confirmCustomerId") ?? "").trim();
     const choice = String(formData.get("customerChoice") ?? "").trim();
-    if (!choice) {
+    if (confirmId) {
+      await saveConfirmedQboCustomer({ engagementId, customerId: confirmId });
+    } else if (choice.toLowerCase() === "new") {
+      await requestCreateNewQboCustomer(engagementId);
+    } else if (choice) {
+      const customer = await lookupQboCustomer(choice);
+      return { customerPreview: { id: customer.Id, name: customer.DisplayName } };
+    } else {
       return { error: "Enter a QuickBooks customer id, or type new to create one." };
     }
-    if (choice.toLowerCase() !== "new") {
-      await store.saveCustomer({
-        engagementId,
-        realmId: connection.realmId,
-        customerId: choice,
-        displayName: choice,
-      });
-    } else {
-      await store.saveCustomer({
-        engagementId,
-        realmId: connection.realmId,
-        customerId: "",
-        displayName: "__create_new__",
-      });
+    const store = await getAgentStore();
+    const deliveries = await store.listDeliveries(engagementId);
+    for (const delivery of deliveries) {
+      if (delivery.invoiceDesired === "create" || delivery.invoiceStatus === "failed") {
+        await store.queueInvoiceRetry(delivery.id, Date.now());
+        await createInvoiceForDelivery(delivery.id, { store, notify: true });
+      }
     }
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to save the customer choice." };
