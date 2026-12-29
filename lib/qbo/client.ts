@@ -33,6 +33,8 @@ export type QboInvoice = {
   TxnDate?: string;
   Line?: QboInvoiceLine[];
   TxnTaxDetail?: { TotalTax?: number };
+  CustomerRef?: { value: string; name?: string };
+  MetaData?: { CreateTime?: string; LastUpdatedTime?: string };
 };
 
 export class QboRequestError extends Error {

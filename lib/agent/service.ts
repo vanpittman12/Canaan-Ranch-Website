@@ -787,22 +787,22 @@ function clearedPending() {
   };
 }
 
-// Intuit publishes no requestid retention period. Replay an unknown create only
-// inside this short window. After that, never send the create again automatically.
-export const UNKNOWN_CREATE_REPLAY_WINDOW_MS = 10 * 60 * 1000;
+// Intuit documents a 45 second request timeout. Wait longer than that after the
+// last send before treating an empty search as proof the create never landed.
+export const CREATE_SETTLE_MS = 2 * 60 * 1000;
+// Search a little before the recorded send time so clock skew cannot hide the invoice.
+export const CREATE_TIME_SKEW_MS = 5 * 60 * 1000;
+const INVOICE_QUERY_PAGE = 100;
 
 function createDefinitelyRejected(error: unknown) {
-  return error instanceof QboRequestError && error.status === 400;
+  return error instanceof QboRequestError && (error.status === 400 || error.status === 429);
 }
 
-function unknownCreateWindowOpen(delivery: DeliveryRecord, now = Date.now()) {
-  if (!delivery.invoiceCreateUnknown) {
+function createSettled(delivery: DeliveryRecord, now = Date.now()) {
+  if (delivery.invoiceCreateSentAt == null) {
     return true;
   }
-  if (delivery.invoiceCreateSentAt == null) {
-    return false;
-  }
-  return now - delivery.invoiceCreateSentAt <= UNKNOWN_CREATE_REPLAY_WINDOW_MS;
+  return now - delivery.invoiceCreateSentAt >= CREATE_SETTLE_MS;
 }
 
 function correctionDetails(delivery: DeliveryRecord) {
@@ -892,8 +892,10 @@ async function recoverPendingCreate(
   connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
   accessToken: string,
   http: QboHttp,
+  customerId: string | null,
 ): Promise<
-  | { kind: "ok"; invoice: { Id: string; SyncToken: string; DocNumber?: string; EmailStatus?: string; Balance?: number; TotalAmt?: number; TxnTaxDetail?: { TotalTax?: number } }; establishedToken: string }
+  | { kind: "ok"; invoice: FoundInvoice; establishedToken: string }
+  | { kind: "missing" }
   | { kind: "stopped"; delivery: DeliveryRecord | null }
 > {
   if (delivery.invoicePendingRealmId && delivery.invoicePendingRealmId !== connection.realmId) {
@@ -902,52 +904,10 @@ async function recoverPendingCreate(
       delivery: await markRealmMismatch(db, delivery, lockOwner, engagement),
     };
   }
-  const found = await findExistingDeliveryInvoice(delivery, connection, accessToken, http);
-  if (delivery.invoiceCreateUnknown && !unknownCreateWindowOpen(delivery)) {
-    return {
-      kind: "stopped",
-      delivery: await markUnknownCreateManual(db, delivery, lockOwner, engagement, found),
-    };
-  }
-  if (!found && delivery.invoiceCreateUnknown && !unknownCreateWindowOpen(delivery)) {
-    return {
-      kind: "stopped",
-      delivery: await markUnknownCreateManual(db, delivery, lockOwner, engagement, null),
-    };
-  }
-  let replayed;
-  try {
-    replayed = await replayPendingWrite(db, delivery, connection, accessToken, http);
-  } catch (error) {
-    throw error;
-  }
-  if (!replayed) {
-    if (found) {
-      return {
-        kind: "stopped",
-        delivery: await markUnverifiedInvoice(
-          db,
-          delivery,
-          lockOwner,
-          engagement,
-          found,
-          "The original create request was missing, so the invoice found by lookup was left unchanged.",
-        ),
-      };
-    }
-    throw new Error("The saved QuickBooks create request is missing.");
-  }
-  if (found && replayed.Id !== found.Id) {
-    try {
-      await qboVoidInvoice(
-        connection,
-        accessToken,
-        { Id: replayed.Id, SyncToken: replayed.SyncToken },
-        `dup${delivery.id.replace(/-/g, "").slice(0, 40)}`.slice(0, 50),
-        http,
-      );
-    } catch {
-      // The original invoice stays; the extra create is reported as unverified.
+  const searched = await searchCreateInvoices(db, delivery, connection, accessToken, http);
+  if (searched.matched) {
+    if (invoiceMatchesCreate(searched.matched, delivery, customerId)) {
+      return { kind: "ok", invoice: searched.matched, establishedToken: searched.matched.SyncToken };
     }
     return {
       kind: "stopped",
@@ -956,13 +916,26 @@ async function recoverPendingCreate(
         delivery,
         lockOwner,
         engagement,
-        found,
-        "The original create request id had expired, so the existing invoice was left unchanged.",
+        searched.matched,
+        "This invoice was edited in QuickBooks or no longer matches the delivery. Update it there.",
       ),
     };
   }
-  const current = (await readInvoiceOrMissing(connection, accessToken, replayed.Id, http)) ?? replayed;
-  if (current.SyncToken !== replayed.SyncToken) {
+  const possible = searched.recent.find((invoice) => {
+    const sameCustomer = Boolean(customerId && invoice.CustomerRef?.value === customerId);
+    const sameTotal =
+      invoiceLineTotal(invoice) === delivery.totalAmount ||
+      Number(invoice.TotalAmt) === delivery.totalAmount ||
+      (delivery.invoicePendingBody
+        ? invoiceLineTotal(invoice) ===
+          ((JSON.parse(delivery.invoicePendingBody) as { Line?: Array<{ Amount?: number }> }).Line ?? []).reduce(
+            (sum, line) => sum + Number(line.Amount || 0),
+            0,
+          )
+        : false);
+    return sameCustomer || sameTotal;
+  });
+  if (possible) {
     return {
       kind: "stopped",
       delivery: await markUnverifiedInvoice(
@@ -970,12 +943,15 @@ async function recoverPendingCreate(
         delivery,
         lockOwner,
         engagement,
-        current,
-        "This invoice was edited in QuickBooks after the original create. Update it there.",
+        possible,
+        `A QuickBooks invoice created since this delivery was sent may be the missing invoice. Check invoice ${possible.DocNumber ?? possible.Id}.`,
       ),
     };
   }
-  return { kind: "ok", invoice: current, establishedToken: replayed.SyncToken };
+  if (!createSettled(delivery)) {
+    throw new Error("Waiting for QuickBooks to finish the earlier invoice create.");
+  }
+  return { kind: "missing" };
 }
 
 async function replayPendingWrite(
@@ -1082,19 +1058,108 @@ async function findInvoiceByDocNumber(
   return queried.QueryResponse?.Invoice?.[0] ?? null;
 }
 
-async function findInvoiceByDeliveryNote(
+type FoundInvoice = {
+  Id: string;
+  SyncToken: string;
+  DocNumber?: string;
+  EmailStatus?: string;
+  Balance?: number;
+  TotalAmt?: number;
+  PrivateNote?: string;
+  CustomerRef?: { value: string };
+  Line?: Array<{ Amount?: number; DetailType?: string; SalesItemLineDetail?: { Qty?: number; UnitPrice?: number } }>;
+  TxnTaxDetail?: { TotalTax?: number };
+  MetaData?: { CreateTime?: string };
+};
+
+async function queryInvoices(
   connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
   accessToken: string,
-  deliveryId: string,
+  where: string,
   http: QboHttp,
 ) {
-  const queried = await qboQuery<{ QueryResponse?: { Invoice?: Array<{ Id: string; SyncToken: string; DocNumber?: string; EmailStatus?: string; Balance?: number; TotalAmt?: number; PrivateNote?: string }> } }>(
+  const invoices: FoundInvoice[] = [];
+  let start = 1;
+  for (;;) {
+    const queried = await qboQuery<{ QueryResponse?: { Invoice?: FoundInvoice[] } }>(
+      connection,
+      accessToken,
+      `SELECT * FROM Invoice WHERE ${where} STARTPOSITION ${start} MAXRESULTS ${INVOICE_QUERY_PAGE}`,
+      http,
+    );
+    const page = queried.QueryResponse?.Invoice ?? [];
+    invoices.push(...page);
+    if (page.length < INVOICE_QUERY_PAGE) {
+      return invoices;
+    }
+    start += INVOICE_QUERY_PAGE;
+    if (start > 10000) {
+      throw new Error("QuickBooks invoice search did not finish.");
+    }
+  }
+}
+
+function invoiceLineTotal(invoice: FoundInvoice) {
+  return (invoice.Line ?? [])
+    .filter((line) => line.DetailType !== "SubTotalLineDetail")
+    .reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+}
+
+function invoiceMatchesCreate(
+  invoice: FoundInvoice,
+  delivery: DeliveryRecord,
+  customerId: string | null,
+) {
+  let expectedTotal = delivery.totalAmount;
+  let expectedCustomer = customerId;
+  if (delivery.invoicePendingBody) {
+    const body = JSON.parse(delivery.invoicePendingBody) as {
+      CustomerRef?: { value?: string };
+      Line?: Array<{ Amount?: number }>;
+    };
+    expectedTotal = (body.Line ?? []).reduce((sum, line) => sum + Number(line.Amount || 0), 0);
+    expectedCustomer = body.CustomerRef?.value ?? customerId;
+  }
+  const customerOk = !expectedCustomer || invoice.CustomerRef?.value === expectedCustomer;
+  const amountOk = invoiceLineTotal(invoice) === expectedTotal;
+  return invoice.SyncToken === "0" && customerOk && amountOk;
+}
+
+async function linkedInvoiceIds(db: AgentStore, delivery: DeliveryRecord) {
+  const rows = await db.listDeliveries(delivery.engagementId);
+  return new Set(rows.filter((row) => row.id !== delivery.id && row.invoiceId).map((row) => row.invoiceId as string));
+}
+
+async function searchCreateInvoices(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  http: QboHttp,
+) {
+  const docNumber = invoiceDocNumber(delivery);
+  const byNumber = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+  const sentAt = delivery.invoiceCreateSentAt ?? Date.now();
+  const since = new Date(sentAt - CREATE_TIME_SKEW_MS).toISOString();
+  const recent = await queryInvoices(
     connection,
     accessToken,
-    `SELECT * FROM Invoice WHERE PrivateNote LIKE '%${escapeQboQueryValue(deliveryId)}%'`,
+    `MetaData.CreateTime >= '${since}'`,
     http,
   );
-  return queried.QueryResponse?.Invoice?.[0] ?? null;
+  const linked = await linkedInvoiceIds(db, delivery);
+  const unlinked = recent.filter((invoice) => {
+    if (linked.has(invoice.Id)) {
+      return false;
+    }
+    const note = invoice.PrivateNote ?? "";
+    return !note.includes(" delivery ") || note.includes(delivery.id);
+  });
+  const byNote = unlinked.find((invoice) => (invoice.PrivateNote ?? "").includes(delivery.id)) ?? null;
+  return {
+    matched: (byNumber as FoundInvoice | null) ?? byNote,
+    recent: unlinked,
+  };
 }
 
 async function findExistingDeliveryInvoice(
@@ -1102,19 +1167,19 @@ async function findExistingDeliveryInvoice(
   connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
   accessToken: string,
   http: QboHttp,
+  store?: AgentStore,
 ) {
-  const docNumber = invoiceDocNumber(delivery);
-  let found =
-    delivery.invoiceId && !realmMismatch(delivery, connection)
-      ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
-      : null;
-  if (!found) {
-    found = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+  if (delivery.invoiceId && !realmMismatch(delivery, connection)) {
+    const byId = await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http);
+    if (byId) {
+      return byId;
+    }
   }
-  if (!found) {
-    found = await findInvoiceByDeliveryNote(connection, accessToken, delivery.id, http);
+  if (store) {
+    const searched = await searchCreateInvoices(store, delivery, connection, accessToken, http);
+    return searched.matched;
   }
-  return found;
+  return findInvoiceByDocNumber(connection, accessToken, invoiceDocNumber(delivery), http);
 }
 
 async function markUnknownCreateManual(
@@ -1131,7 +1196,9 @@ async function markUnknownCreateManual(
     lockOwner,
     engagement,
     invoice ?? { Id: delivery.invoiceId ?? "", DocNumber: docNumber },
-    `The original QuickBooks create may already exist, and this site will not send it again. Check this customer's invoices in QuickBooks for invoice ${docNumber}.`,
+    invoice
+      ? `Check QuickBooks invoice ${invoice.DocNumber ?? invoice.Id} for this delivery.`
+      : `No QuickBooks invoice was found for invoice number ${docNumber}.`,
   );
 }
 
@@ -1185,12 +1252,14 @@ export async function createInvoiceForDelivery(
     } | null = null;
     let establishedToken: string | null = null;
     if (delivery.invoicePendingKind === "create" && delivery.invoicePendingRequestId && delivery.invoicePendingBody) {
-      const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http);
+      const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http, customerId);
       if (recovered.kind === "stopped") {
         return recovered.delivery;
       }
-      invoice = recovered.invoice;
-      establishedToken = recovered.establishedToken;
+      if (recovered.kind === "ok") {
+        invoice = recovered.invoice;
+        establishedToken = recovered.establishedToken;
+      }
     } else {
       invoice =
         delivery.invoiceId && (!delivery.qboRealmId || delivery.qboRealmId === connection.realmId)
@@ -1252,13 +1321,12 @@ export async function createInvoiceForDelivery(
           });
           delivery.invoiceCreateUnknown = false;
         }
-        const found = await findExistingDeliveryInvoice(delivery, connection, accessToken, http);
-        if (!found) {
-          throw error;
-        }
-        const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http);
+        const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http, customerId);
         if (recovered.kind === "stopped") {
           return recovered.delivery;
+        }
+        if (recovered.kind !== "ok") {
+          throw error;
         }
         invoice = recovered.invoice;
         establishedToken = recovered.establishedToken;
@@ -1336,14 +1404,17 @@ export async function createInvoiceForDelivery(
       invoiceStatus: "failed",
       invoiceError: message.slice(0, 300),
       invoiceAttempts: attempts,
-      invoiceNextRetryAt: Date.now() + backoffMs(attempts),
+      invoiceNextRetryAt: Date.now() + (attempts === 1 ? CREATE_SETTLE_MS : backoffMs(attempts)),
     };
     const saved = await db.saveInvoiceResult(failed, lockOwner);
     if (!saved) {
       await db.releaseInvoiceLock(delivery.id, lockOwner);
       return db.getDelivery(delivery.id);
     }
-    if (await db.claimAlert(`invoice-${delivery.id}`, new Date().toISOString())) {
+    if (
+      !/Waiting for QuickBooks to finish/.test(message) &&
+      (await db.claimAlert(`invoice-${delivery.id}`, new Date().toISOString()))
+    ) {
       await notifyVanProblem(
         `Invoice creation failed — ${engagement.reference}`,
         `Delivery ${delivery.id} was saved, but the QuickBooks invoice was not created: ${message.slice(0, 200)}`,
@@ -1386,8 +1457,27 @@ async function settleVoidInvoice(
     if (realmMismatch(delivery, connection) && delivery.invoiceId) {
       return markRealmMismatch(db, delivery, lockOwner, engagement);
     }
-    const invoice = await findExistingDeliveryInvoice(delivery, connection, accessToken, http);
+    let invoice = await findExistingDeliveryInvoice(delivery, connection, accessToken, http, db);
+    if (!invoice && delivery.invoicePendingKind === "create" && engagement) {
+      const customerId = delivery.qboCustomerId;
+      const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http, customerId);
+      if (recovered.kind === "stopped") {
+        if (engagement && (await db.claimAlert(`invoice-void-unconfirmed-${delivery.id}`, new Date().toISOString()))) {
+          await notifyVanProblem(
+            `Void did not reach QuickBooks — ${engagement.reference}`,
+            `Delivery ${delivery.id} was voided, but the invoice could not be confirmed in QuickBooks. Look for invoice number ${invoiceDocNumber(delivery)} or a recent invoice for this customer. ${correctionDetails(delivery)}.`,
+          );
+        }
+        return recovered.delivery;
+      }
+      if (recovered.kind === "ok") {
+        invoice = recovered.invoice;
+      }
+    }
     if (!invoice) {
+      if (delivery.invoiceCreateUnknown && !createSettled(delivery)) {
+        throw new Error("Waiting for QuickBooks to finish the earlier invoice create.");
+      }
       return await finishInvoiceWork(db, delivery, lockOwner, {
         invoiceDesired: "none",
         invoiceStatus: "voided",
@@ -1491,10 +1581,14 @@ async function settleVoidInvoice(
       invoiceError: message.slice(0, 300),
       invoiceNextRetryAt: Date.now() + backoffMs(1),
     });
-    if (engagement && (await db.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString()))) {
+    if (
+      engagement &&
+      !/Waiting for QuickBooks to finish/.test(message) &&
+      (await db.claimAlert(`invoice-void-unconfirmed-${delivery.id}`, new Date().toISOString()))
+    ) {
       await notifyVanProblem(
-        `Invoice void failed — ${engagement.reference}`,
-        `Delivery ${delivery.id} was voided, but QuickBooks could not be updated: ${message.slice(0, 200)}`,
+        `Void did not reach QuickBooks — ${engagement.reference}`,
+        `Delivery ${delivery.id} was voided, but the void did not reach QuickBooks. Look for invoice number ${invoiceDocNumber(delivery)} or a recent invoice for this customer. ${correctionDetails(delivery)}. ${message.slice(0, 200)}`,
       );
     }
     return failed;
@@ -1526,7 +1620,29 @@ async function settleUpdatedInvoice(
         ? delivery.qboCustomerId
         : await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
     const docNumber = invoiceDocNumber(delivery);
-    if (delivery.invoicePendingRequestId) {
+    if (delivery.invoicePendingKind === "create" && delivery.invoicePendingRequestId) {
+      const recovered = await recoverPendingCreate(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        connection,
+        accessToken,
+        http,
+        delivery.qboCustomerId,
+      );
+      if (recovered.kind === "stopped") {
+        return recovered.delivery;
+      }
+      if (recovered.kind === "ok") {
+        delivery.invoiceId = recovered.invoice.Id;
+        delivery.invoiceSyncToken = recovered.establishedToken;
+        delivery.invoicePendingRequestId = null;
+        delivery.invoicePendingBody = null;
+        delivery.invoicePendingSyncToken = null;
+        delivery.invoicePendingKind = null;
+      }
+    } else if (delivery.invoicePendingRequestId) {
       try {
         const replayed = await replayPendingWrite(db, delivery, connection, accessToken, http);
         if (replayed) {
@@ -1547,7 +1663,7 @@ async function settleUpdatedInvoice(
         throw error;
       }
     }
-    let invoice = await findExistingDeliveryInvoice(delivery, connection, accessToken, http);
+    let invoice = await findExistingDeliveryInvoice(delivery, connection, accessToken, http, db);
     if (!invoice) {
       const payload = invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName);
       const requestId = invoiceRequestIdFor(delivery);
@@ -1643,7 +1759,10 @@ async function settleUpdatedInvoice(
       invoiceError: message.slice(0, 300),
       invoiceNextRetryAt: Date.now() + backoffMs(1),
     });
-    if (await db.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString())) {
+    if (
+      !/Waiting for QuickBooks to finish/.test(message) &&
+      (await db.claimAlert(`invoice-change-${delivery.id}`, new Date().toISOString()))
+    ) {
       await notifyVanProblem(
         `Invoice update failed — ${engagement.reference}`,
         `Delivery ${delivery.id} was corrected, but QuickBooks could not be updated: ${message.slice(0, 200)}`,

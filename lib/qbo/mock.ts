@@ -15,6 +15,7 @@ export type MockInvoice = {
   CustomerRef: { value: string; name?: string };
   Line: unknown[];
   voided: boolean;
+  MetaData: { CreateTime: string; LastUpdatedTime: string };
 };
 
 export type MockCustomer = {
@@ -219,6 +220,7 @@ export async function handleQboMockRequest(
       CustomerRef: body.CustomerRef,
       Line: body.Line ?? [],
       voided: false,
+      MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
     };
     state.invoices.push(invoice);
     const payload = { Invoice: snapshotResponse(invoice) };
@@ -282,13 +284,18 @@ function handleQuery(query: string, state: QboMockState) {
   }
   if (/FROM Invoice/i.test(q)) {
     const doc = q.match(/DocNumber = '([^']*)'/i)?.[1];
-    const note = q.match(/PrivateNote LIKE '%([^']*)%'/i)?.[1];
-    const rows = doc
+    const createdAfter = q.match(/MetaData\.CreateTime >= '([^']*)'/i)?.[1];
+    let rows = doc
       ? state.invoices.filter((row) => row.DocNumber === doc)
-      : note
-        ? state.invoices.filter((row) => row.PrivateNote.includes(note))
+      : createdAfter
+        ? state.invoices.filter((row) => Date.parse(row.MetaData.CreateTime) >= Date.parse(createdAfter))
         : state.invoices;
-    return json(200, { QueryResponse: { Invoice: rows } });
+    const start = Number(q.match(/STARTPOSITION (\d+)/i)?.[1] ?? 1);
+    const max = Number(q.match(/MAXRESULTS (\d+)/i)?.[1] ?? 100);
+    const page = rows.slice(Math.max(start - 1, 0), Math.max(start - 1, 0) + max);
+    return json(200, {
+      QueryResponse: { startPosition: start, maxResults: page.length, Invoice: page },
+    });
   }
   return json(200, { QueryResponse: {} });
 }

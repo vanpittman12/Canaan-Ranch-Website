@@ -12,7 +12,6 @@ import {
   retryDueInvoices,
   retryInvoiceNow,
   submitDelivery,
-  UNKNOWN_CREATE_REPLAY_WINDOW_MS,
   voidDelivery,
 } from "./agent/service";
 import { encryptSecret } from "./qbo/crypto";
@@ -228,6 +227,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     const { permit } = await seedPermit();
     getQboMockState().failNextCreate = true;
     const delivery = await submitOne(permit.id, { adults: 1 });
+    await forceRetry(delivery.id);
     await correctDelivery({
       deliveryId: delivery.id,
       adults: 2,
@@ -238,6 +238,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       http: { fetch: qboMockFetch() },
       invoiceAlreadySent: false,
     });
+    await forceRetry(delivery.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     expect(liveInvoices()).toHaveLength(1);
     expect(liveInvoices()[0].TotalAmt).toBe(12000);
@@ -299,6 +300,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       invoiceLockUntil: Date.now() - 1,
       invoiceDesired: "create",
     });
+    await forceRetry(claimed.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     expect((await store.getDelivery(claimed.id))?.invoiceStatus).toBe("created");
     expect(liveInvoices()).toHaveLength(1);
@@ -437,6 +439,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       invoiceStatus: "pending",
       invoiceDesired: "create",
       invoiceNextRetryAt: Date.now(),
+      invoiceCreateSentAt: Date.now() - 3 * 60 * 1000,
     });
     let creates = 0;
     const inner = qboMockFetch();
@@ -884,6 +887,9 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
         ...current,
         invoiceLockUntil: Date.now() - 1,
         invoiceNextRetryAt: Date.now() - 1,
+        invoiceCreateSentAt: current.invoiceCreateSentAt
+          ? Math.min(current.invoiceCreateSentAt, Date.now() - 3 * 60 * 1000)
+          : current.invoiceCreateSentAt,
       });
     }
   }
@@ -1086,7 +1092,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     await forceRetry(delivery.id);
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     expect(liveInvoices()).toHaveLength(1);
-    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("manual");
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("created");
     await correctDelivery({
       deliveryId: delivery.id,
       adults: 2,
@@ -1098,7 +1104,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
       invoiceAlreadySent: false,
     });
     expect(liveInvoices()).toHaveLength(1);
-    expect(liveInvoices()[0].TotalAmt).toBe(6000);
+    expect(liveInvoices()[0].TotalAmt).toBe(12000);
   });
 
   it("alerts once on its own key when a manual delivery is voided after the invoice was sent", async () => {
@@ -1264,16 +1270,30 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     expect(captured.alerts.some((row) => /2 adults/.test(row.text))).toBe(true);
   });
 
-  function hideInvoiceLookup() {
-    const invoice = liveInvoices()[0];
-    invoice.DocNumber = `HAND${invoice.Id}`;
-    return invoice;
-  }
-
   async function loseCreate(
-    cause: "lookup" | "d1" | "crash",
+    cause: "lookup" | "d1" | "crash" | "before-send",
     permitId: string,
   ) {
+    if (cause === "before-send") {
+      const crashBeforeSend = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if ((init?.method ?? "GET") === "POST" && url.includes("/invoice") && !String(init?.body ?? "").includes('"Id"')) {
+          throw new Error("crash before send");
+        }
+        return qboMockFetch()(input, init);
+      }) as typeof fetch;
+      return submitDelivery({
+        email: "casey@agent.example",
+        permitId,
+        deliveryDate: "2026-02-01",
+        adults: 1,
+        juveniles: 0,
+        submitNonce: crypto.randomUUID(),
+        now: new Date("2026-02-01T15:00:00.000Z"),
+        store,
+        http: { fetch: crashBeforeSend },
+      });
+    }
     if (cause === "lookup") {
       let created = false;
       let failedLookup = false;
@@ -1332,68 +1352,237 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     });
   }
 
-  it("recovers or holds a lost create when DocNumber lookup misses, inside and outside the replay window", async () => {
-    for (const cause of ["lookup", "d1", "crash"] as const) {
-      for (const windowOpen of [true, false]) {
-        resetQboMockState();
-        const { permit } = await seedPermit();
-        const delivery = await loseCreate(cause, permit.id);
-        expect(liveInvoices()).toHaveLength(1);
-        hideInvoiceLookup();
-        if (!windowOpen) {
-          getQboMockState().requests.clear();
+  it("recovers a lost create by searching QuickBooks before sending again", async () => {
+    const causes = ["lookup", "d1", "crash", "before-send"] as const;
+    const states = ["untouched", "edited", "renamed", "missing"] as const;
+    const ages = [15 * 60 * 1000, 24 * 60 * 60 * 1000];
+    for (const cause of causes) {
+      for (const state of states) {
+        for (const age of ages) {
+          resetQboMockState();
+          const { permit } = await seedPermit();
+          const delivery = await loseCreate(cause, permit.id);
+          if (state === "missing") {
+            getQboMockState().invoices = [];
+            getQboMockState().requests.clear();
+          } else if (liveInvoices().length === 0) {
+            const pending = (await store.getDelivery(delivery.id))!;
+            getQboMockState().invoices.push({
+              Id: "900",
+              SyncToken: "0",
+              DocNumber: pending.invoicePendingBody
+                ? (JSON.parse(pending.invoicePendingBody) as { DocNumber: string }).DocNumber
+                : `CP${delivery.id.replace(/-/g, "").slice(0, 12)}`,
+              PrivateNote: pending.invoicePendingBody
+                ? (JSON.parse(pending.invoicePendingBody) as { PrivateNote: string }).PrivateNote
+                : `delivery ${delivery.id}`,
+              EmailStatus: "NotSet",
+              TotalAmt: 6000,
+              Balance: 6000,
+              CustomerRef: { value: "cust-1" },
+              Line: [{ Amount: 6000, DetailType: "SalesItemLineDetail", SalesItemLineDetail: { UnitPrice: 6000 } }],
+              voided: false,
+              MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
+            });
+          }
+          if (state === "edited") {
+            handEditPrice();
+          }
+          if (state === "renamed") {
+            liveInvoices()[0].DocNumber = `HAND${liveInvoices()[0].Id}`;
+            liveInvoices()[0].PrivateNote = "renamed by hand";
+          }
           const current = (await store.getDelivery(delivery.id))!;
           await store.saveDelivery({
             ...current,
-            invoiceCreateSentAt: Date.now() - UNKNOWN_CREATE_REPLAY_WINDOW_MS - 1,
+            invoiceCreateSentAt: Date.now() - age,
             invoiceCreateUnknown: true,
+            invoiceNextRetryAt: Date.now() - 1,
           });
-        }
-        const captured = captureAlerts();
-        try {
-          await forceRetry(delivery.id);
-          await retryDueInvoices(store, { fetch: qboMockFetch() });
-          expect(liveInvoices()).toHaveLength(1);
-          const recovered = await store.getDelivery(delivery.id);
-          if (windowOpen) {
-            expect(recovered?.invoiceStatus).toBe("created");
-          } else {
-            expect(recovered?.invoiceStatus).toBe("manual");
-            expect(captured.alerts.some((row) => /check this customer's invoices/i.test(row.text))).toBe(true);
-            expect(captured.alerts.some((row) => /1 adults/.test(row.text) && /\$6000/.test(row.text))).toBe(true);
+          const captured = captureAlerts();
+          try {
+            await forceRetry(delivery.id);
+            await retryDueInvoices(store, { fetch: qboMockFetch() });
+            expect(liveInvoices()).toHaveLength(1);
+            const recovered = await store.getDelivery(delivery.id);
+            if (state === "untouched" || state === "missing") {
+              expect(recovered?.invoiceStatus).toBe("created");
+              expect(captured.alerts.filter((row) => /invoice exists|may be the missing/i.test(row.text))).toHaveLength(0);
+            } else {
+              expect(recovered?.invoiceStatus).toBe("manual");
+              expect(captured.alerts.some((row) => /Handle invoice in QuickBooks/.test(row.subject))).toBe(true);
+              expect(liveInvoices()[0].TotalAmt).toBe(state === "edited" ? 5500 : 6000);
+            }
+            await correctDelivery({
+              deliveryId: delivery.id,
+              adults: 2,
+              juveniles: 0,
+              deliveryDate: "2026-02-01",
+              reason: "after search",
+              store,
+              http: { fetch: qboMockFetch() },
+              invoiceAlreadySent: false,
+            });
+            expect(liveInvoices()).toHaveLength(1);
+            if (state === "untouched" || state === "missing") {
+              expect(liveInvoices()[0].TotalAmt).toBe(12000);
+            } else {
+              expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("manual");
+            }
+            await voidDelivery({
+              deliveryId: delivery.id,
+              reason: "void after search",
+              store,
+              http: { fetch: qboMockFetch() },
+              invoiceAlreadySent: false,
+            });
+            expect(liveInvoices()).toHaveLength(0);
+          } finally {
+            captured.restore();
           }
-          await correctDelivery({
-            deliveryId: delivery.id,
-            adults: 2,
-            juveniles: 0,
-            deliveryDate: "2026-02-01",
-            reason: "after lost create",
-            store,
-            http: { fetch: qboMockFetch() },
-            invoiceAlreadySent: false,
-          });
-          expect(liveInvoices()).toHaveLength(1);
-          if (windowOpen) {
-            expect(liveInvoices()[0].TotalAmt).toBe(12000);
-          } else {
-            expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("manual");
-            expect(liveInvoices()[0].TotalAmt).toBe(6000);
-            expect(captured.alerts.some((row) => /2 adults/.test(row.text) && /\$12000/.test(row.text))).toBe(true);
-          }
-          await voidDelivery({
-            deliveryId: delivery.id,
-            reason: "void after lost create",
-            store,
-            http: { fetch: qboMockFetch() },
-            invoiceAlreadySent: false,
-          });
-          expect(liveInvoices()).toHaveLength(0);
-        } finally {
-          captured.restore();
         }
       }
     }
-  }, 60000);
+  }, 120000);
+
+  it("recovers by itself after a long 503 outage to exactly one invoice", async () => {
+    const { permit } = await seedPermit();
+    let failing = true;
+    const outage = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (failing && (init?.method ?? "GET") === "POST" && String(input).includes("/invoice")) {
+        return new Response(JSON.stringify({ Fault: { Error: [{ Message: "unavailable" }] } }), { status: 503 });
+      }
+      return qboMockFetch()(input, init);
+    }) as typeof fetch;
+    const delivery = await submitDelivery({
+      email: "casey@agent.example",
+      permitId: permit.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+      store,
+      http: { fetch: outage },
+    });
+    expect(liveInvoices()).toHaveLength(0);
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 24 * 60 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    failing = false;
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect(liveInvoices()).toHaveLength(1);
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("created");
+  });
+
+  it("changes nothing when the recovery search fails", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("d1", permit.id);
+    getQboMockState().failNextQuery = true;
+    const captured = captureAlerts();
+    try {
+      await forceRetry(delivery.id);
+      await retryDueInvoices(store, { fetch: qboMockFetch() });
+    } finally {
+      captured.restore();
+    }
+    expect(liveInvoices()).toHaveLength(1);
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).not.toBe("manual");
+    expect(captured.alerts.filter((row) => /invoice exists|may be the missing/i.test(row.text))).toHaveLength(0);
+  });
+
+  it("finds a lost invoice across a CreateTime page boundary", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("d1", permit.id);
+    const ours = liveInvoices()[0];
+    ours.DocNumber = `HAND${ours.Id}`;
+    ours.PrivateNote = "renamed by hand";
+    for (let i = 0; i < 100; i += 1) {
+      getQboMockState().invoices.unshift({
+        Id: `u${i}`,
+        SyncToken: "0",
+        DocNumber: `U${i}`,
+        PrivateNote: "unrelated",
+        EmailStatus: "NotSet",
+        TotalAmt: 10,
+        Balance: 10,
+        CustomerRef: { value: "other" },
+        Line: [{ Amount: 10 }],
+        voided: false,
+        MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
+      });
+    }
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("manual");
+    expect(liveInvoices().some((row) => row.Id === ours.Id)).toBe(true);
+    expect(getQboMockState().invoices.filter((row) => row.CustomerRef.value === "cust-1" && !row.voided)).toHaveLength(1);
+  });
+
+  it("does not block recovery when an unrelated invoice was created in the same period", async () => {
+    const { permit } = await seedPermit();
+    const delivery = await loseCreate("before-send", permit.id);
+    getQboMockState().invoices.push({
+      Id: "777",
+      SyncToken: "0",
+      DocNumber: "OTHER",
+      PrivateNote: "unrelated",
+      EmailStatus: "NotSet",
+      TotalAmt: 10,
+      Balance: 10,
+      CustomerRef: { value: "other" },
+      Line: [{ Amount: 10 }],
+      voided: false,
+      MetaData: { CreateTime: new Date().toISOString(), LastUpdatedTime: new Date().toISOString() },
+    });
+    const current = (await store.getDelivery(delivery.id))!;
+    await store.saveDelivery({
+      ...current,
+      invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+      invoiceNextRetryAt: Date.now() - 1,
+    });
+    await forceRetry(delivery.id);
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect((await store.getDelivery(delivery.id))?.invoiceStatus).toBe("created");
+    expect(liveInvoices().filter((row) => row.CustomerRef.value === "cust-1")).toHaveLength(1);
+  });
+
+  it("recovers two lost creates for the same buyer without mixing the invoices", async () => {
+    const { engagement, permit } = await seedPermit();
+    const second = await addPermit({
+      engagementId: engagement.id,
+      permitNumber: `GT-${crypto.randomUUID().slice(0, 6)}`,
+      agentName: "Casey Nguyen",
+      agentEmail: "casey@agent.example",
+      store,
+    });
+    const first = await loseCreate("d1", permit.id);
+    const other = await loseCreate("d1", second.id);
+    for (const id of [first.id, other.id]) {
+      const current = (await store.getDelivery(id))!;
+      await store.saveDelivery({
+        ...current,
+        invoiceCreateSentAt: Date.now() - 15 * 60 * 1000,
+        invoiceNextRetryAt: Date.now() - 1,
+      });
+      await forceRetry(id);
+    }
+    await retryDueInvoices(store, { fetch: qboMockFetch() });
+    expect(liveInvoices()).toHaveLength(2);
+    expect((await store.getDelivery(first.id))?.invoiceStatus).toBe("created");
+    expect((await store.getDelivery(other.id))?.invoiceStatus).toBe("created");
+    expect((await store.getDelivery(first.id))?.invoiceId).not.toBe((await store.getDelivery(other.id))?.invoiceId);
+  });
 
   it("retries a create that never reached QuickBooks after a long disconnection", async () => {
     const { permit } = await seedPermit();
@@ -1517,6 +1706,7 @@ describe("real local D1 via wrangler getPlatformProxy", () => {
     expect(failed.invoiceNextRetryAt ?? 0).toBeGreaterThan(Date.now());
     const skipped = await createInvoiceForDelivery(delivery.id, { store, http: { fetch: qboMockFetch() }, notify: false });
     expect(skipped?.invoiceStatus).toBe("failed");
+    await forceRetry(delivery.id);
     const retried = await retryInvoiceNow(delivery.id, { store, http: { fetch: qboMockFetch() } });
     expect(retried.delivery.invoiceStatus).toBe("created");
     expect(retried.message).toMatch(/ready to check and send/);

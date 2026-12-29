@@ -13,6 +13,8 @@
  * - an update with a stale SyncToken is rejected
  * - voiding the labeled sandbox test invoice succeeds, and replaying that void requestid
  *   returns the same voided invoice
+ * - a new invoice has SyncToken 0
+ * - a MetaData.CreateTime search finds the new invoice, and records how soon it appears
  */
 if (process.env.QBO_SANDBOX_TEST !== "1") {
   console.log("Skipped. Set QBO_SANDBOX_TEST=1 and sandbox credentials to run.");
@@ -84,10 +86,29 @@ const created = await qbo(`/invoice?minorversion=75&requestid=${createId}`, {
 assert(created.status === 200, `create failed: ${created.body}`);
 const invoice = created.json.Invoice;
 const createdToken = invoice.SyncToken;
+const createdAt = Date.now();
+assert(createdToken === "0", `new invoice SyncToken was ${createdToken}, not 0`);
 assert(
   String(invoice.PrivateNote ?? "").includes("SANDBOX TEST"),
   "sandbox invoice was not labeled as a test invoice",
 );
+const since = new Date(createdAt - 5 * 60 * 1000).toISOString();
+let foundByCreateTime = false;
+let appearedAfterMs = 0;
+for (let attempt = 0; attempt < 10 && !foundByCreateTime; attempt += 1) {
+  const search = await qbo(
+    `/query?minorversion=75&query=${encodeURIComponent(`SELECT * FROM Invoice WHERE MetaData.CreateTime >= '${since}' STARTPOSITION 1 MAXRESULTS 100`)}`,
+  );
+  assert(search.status === 200, `CreateTime search failed: ${search.body}`);
+  const rows = search.json.QueryResponse?.Invoice ?? [];
+  foundByCreateTime = rows.some((row) => row.Id === invoice.Id);
+  appearedAfterMs = Date.now() - createdAt;
+  if (!foundByCreateTime) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+assert(foundByCreateTime, "CreateTime search did not find the new sandbox invoice");
+console.log(`CreateTime search found the new invoice after ${appearedAfterMs} ms.`);
 
 const editId = `sandbox-edit-${Date.now()}`.slice(0, 50);
 const edited = await qbo(`/invoice?minorversion=75&requestid=${editId}`, {
@@ -155,5 +176,5 @@ assert(voidReplay.json.Invoice.Id === invoice.Id, "void replay targeted a differ
 assert(Number(voidReplay.json.Invoice.TotalAmt) === 0, "void replay did not return the voided invoice");
 
 console.log(
-  "Sandbox checks passed: labeled test invoice, SyncToken changed, requestid replayed the original response, stale token rejected, invoice voided, void replay returned the same invoice.",
+  "Sandbox checks passed: labeled test invoice, SyncToken started at 0 and changed after edit, CreateTime search found the invoice, requestid replayed the original response, stale token rejected, invoice voided, void replay returned the same invoice.",
 );

@@ -390,7 +390,11 @@ describe("agent portal and QuickBooks invoices", () => {
     const failed = await store.getDelivery(delivery.id);
     expect(failed?.invoiceStatus).toBe("failed");
     expect(failed?.adults).toBe(1);
-    await store.saveDelivery({ ...failed!, invoiceNextRetryAt: Date.now() - 1 });
+    await store.saveDelivery({
+      ...failed!,
+      invoiceNextRetryAt: Date.now() - 1,
+      invoiceCreateSentAt: Date.now() - 3 * 60 * 1000,
+    });
     await retryDueInvoices(store, { fetch: qboMockFetch() });
     const recovered = await store.getDelivery(delivery.id);
     expect(recovered?.invoiceStatus).toBe("created");

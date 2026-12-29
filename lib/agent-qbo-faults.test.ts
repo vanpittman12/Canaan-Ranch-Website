@@ -174,8 +174,15 @@ async function collectCalls(run: (fetchImpl: typeof fetch) => Promise<void>) {
 async function forceRetry(deliveryId: string) {
   await store.queueInvoiceRetry(deliveryId, Date.now() - 1);
   const current = await store.getDelivery(deliveryId);
-  if (current?.invoiceLockUntil) {
-    await store.saveDelivery({ ...current, invoiceLockUntil: Date.now() - 1, invoiceNextRetryAt: Date.now() - 1 });
+  if (current) {
+    await store.saveDelivery({
+      ...current,
+      invoiceLockUntil: Date.now() - 1,
+      invoiceNextRetryAt: Date.now() - 1,
+      invoiceCreateSentAt: current.invoiceCreateSentAt
+        ? Math.min(current.invoiceCreateSentAt, Date.now() - 3 * 60 * 1000)
+        : current.invoiceCreateSentAt,
+    });
   }
 }
 
@@ -660,5 +667,5 @@ describe("QBO fault table on real local D1", () => {
     const final = await store.getDelivery(written.id);
     expect(final?.invoiceStatus).toBe("created");
     expect(liveInvoices().filter((row) => row.DocNumber === final?.invoiceDocNumber)).toHaveLength(1);
-  });
+  }, 20000);
 });
