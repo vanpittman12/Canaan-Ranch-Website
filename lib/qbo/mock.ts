@@ -36,6 +36,7 @@ export type QboMockState = {
   requests: Map<string, RequestRecord>;
   failNextCreate: boolean;
   timeoutAfterCreate: boolean;
+  failNextQuery: boolean;
   salesTaxRate: number;
   refreshCount: number;
   lastRefreshToken: string | null;
@@ -55,6 +56,7 @@ export function createQboMockState(): QboMockState {
     requests: new Map(),
     failNextCreate: false,
     timeoutAfterCreate: false,
+    failNextQuery: false,
     salesTaxRate: 0,
     refreshCount: 0,
     lastRefreshToken: "mock-refresh-token",
@@ -78,6 +80,10 @@ function json(status: number, body: unknown) {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function snapshotResponse(body: unknown) {
+  return structuredClone(body);
 }
 
 function parseQuery(url: URL) {
@@ -146,7 +152,7 @@ export async function handleQboMockRequest(
     invoice.Balance = 0;
     invoice.PrivateNote = `Voided ${invoice.PrivateNote}`.trim();
     invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
-    const payload = { Invoice: invoice };
+    const payload = { Invoice: snapshotResponse(invoice) };
     if (requestid) {
       state.requests.set(requestid, { status: 200, body: payload });
     }
@@ -192,7 +198,7 @@ export async function handleQboMockRequest(
       invoice.Balance = invoice.TotalAmt;
       invoice.TxnTaxDetail = { TotalTax: Math.round((invoice.TotalAmt - lineTotal) * 100) / 100 };
       invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
-      const payload = { Invoice: invoice };
+      const payload = { Invoice: snapshotResponse(invoice) };
       if (requestid) {
         state.requests.set(requestid, { status: 200, body: payload });
       }
@@ -215,7 +221,7 @@ export async function handleQboMockRequest(
       voided: false,
     };
     state.invoices.push(invoice);
-    const payload = { Invoice: invoice };
+    const payload = { Invoice: snapshotResponse(invoice) };
     if (requestid) {
       state.requests.set(requestid, { status: 200, body: payload });
     }
@@ -245,7 +251,7 @@ export async function handleQboMockRequest(
       PrimaryEmailAddr: body.PrimaryEmailAddr,
     };
     state.customers.push(customer);
-    const payload = { Customer: customer };
+    const payload = { Customer: snapshotResponse(customer) };
     if (requestid) {
       state.requests.set(requestid, { status: 200, body: payload });
     }
@@ -256,6 +262,10 @@ export async function handleQboMockRequest(
 }
 
 function handleQuery(query: string, state: QboMockState) {
+  if (state.failNextQuery) {
+    state.failNextQuery = false;
+    return json(503, { Fault: { Error: [{ Message: "QuickBooks unavailable" }] } });
+  }
   const q = query.replace(/\s+/g, " ");
   if (/FROM Customer/i.test(q)) {
     const name = q.match(/DisplayName = '([^']*)'/i)?.[1];

@@ -807,6 +807,141 @@ async function markEditedInvoice(
   return saved;
 }
 
+async function markUnverifiedInvoice(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  engagement: Engagement,
+  invoice: { Id: string; DocNumber?: string },
+  reason: string,
+) {
+  const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+    ...clearedPending(),
+    invoiceDesired: "manual",
+    invoiceStatus: "manual",
+    invoiceId: invoice.Id || delivery.invoiceId,
+    invoiceDocNumber: invoice.DocNumber ?? delivery.invoiceDocNumber,
+    invoiceError: reason,
+  });
+  if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} has invoice ${invoice.DocNumber ?? invoice.Id ?? "unknown"}, but this site could not verify that the invoice is unchanged. ${reason} Enter ${correctionDetails(delivery)} in QuickBooks. The invoice was left unchanged.`,
+    );
+  }
+  return saved;
+}
+
+async function markRealmMismatch(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  engagement: Engagement | null,
+) {
+  const saved = await finishInvoiceWork(db, delivery, lockOwner, {
+    invoiceDesired: "manual",
+    invoiceStatus: "manual",
+    invoiceError: "The connected QuickBooks company is not the one that issued this invoice. The invoice was left unchanged.",
+  });
+  if (engagement && (await db.claimAlert(`invoice-realm-${delivery.id}`, new Date().toISOString()))) {
+    await notifyVanProblem(
+      `Handle invoice in QuickBooks — ${engagement.reference}`,
+      `Delivery ${delivery.id} belongs to a different QuickBooks company than the one now connected. Enter ${correctionDetails(delivery)} in QuickBooks. The invoice was left unchanged.`,
+    );
+  }
+  return saved;
+}
+
+function realmMismatch(
+  delivery: DeliveryRecord,
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+) {
+  return Boolean(delivery.qboRealmId && delivery.qboRealmId !== connection.realmId);
+}
+
+async function recoverPendingCreate(
+  db: AgentStore,
+  delivery: DeliveryRecord,
+  lockOwner: string,
+  engagement: Engagement,
+  connection: Awaited<ReturnType<typeof ensureAccessToken>>["connection"],
+  accessToken: string,
+  http: QboHttp,
+): Promise<
+  | { kind: "ok"; invoice: { Id: string; SyncToken: string; DocNumber?: string; EmailStatus?: string; Balance?: number; TotalAmt?: number; TxnTaxDetail?: { TotalTax?: number } }; establishedToken: string }
+  | { kind: "stopped"; delivery: DeliveryRecord | null }
+> {
+  const docNumber = invoiceDocNumber(delivery);
+  let found =
+    delivery.invoiceId && !realmMismatch(delivery, connection)
+      ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
+      : null;
+  if (!found) {
+    found = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+  }
+  let replayed;
+  try {
+    replayed = await replayPendingWrite(db, delivery, connection, accessToken, http);
+  } catch (error) {
+    throw error;
+  }
+  if (!replayed) {
+    if (found) {
+      return {
+        kind: "stopped",
+        delivery: await markUnverifiedInvoice(
+          db,
+          delivery,
+          lockOwner,
+          engagement,
+          found,
+          "The original create request was missing, so the invoice found by lookup was left unchanged.",
+        ),
+      };
+    }
+    throw new Error("The saved QuickBooks create request is missing.");
+  }
+  if (found && replayed.Id !== found.Id) {
+    try {
+      await qboVoidInvoice(
+        connection,
+        accessToken,
+        { Id: replayed.Id, SyncToken: replayed.SyncToken },
+        `dup${delivery.id.replace(/-/g, "").slice(0, 40)}`.slice(0, 50),
+        http,
+      );
+    } catch {
+      // The original invoice stays; the extra create is reported as unverified.
+    }
+    return {
+      kind: "stopped",
+      delivery: await markUnverifiedInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        found,
+        "The original create request id had expired, so the existing invoice was left unchanged.",
+      ),
+    };
+  }
+  const current = (await readInvoiceOrMissing(connection, accessToken, replayed.Id, http)) ?? replayed;
+  if (current.SyncToken !== replayed.SyncToken) {
+    return {
+      kind: "stopped",
+      delivery: await markUnverifiedInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        current,
+        "This invoice was edited in QuickBooks after the original create. Update it there.",
+      ),
+    };
+  }
+  return { kind: "ok", invoice: current, establishedToken: replayed.SyncToken };
+}
+
 async function replayPendingWrite(
   db: AgentStore,
   delivery: DeliveryRecord,
@@ -944,12 +1079,50 @@ export async function createInvoiceForDelivery(
     }
     const customerId = await matchOrCreateCustomer(db, engagement, connection, accessToken, http);
     const docNumber = invoiceDocNumber(delivery);
-    let invoice =
-      delivery.invoiceId && (!delivery.qboRealmId || delivery.qboRealmId === connection.realmId)
-        ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
-        : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
-    if (!invoice && delivery.invoiceId) {
-      invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+    if (realmMismatch(delivery, connection) && (delivery.invoiceId || delivery.invoicePendingKind === "create")) {
+      return markRealmMismatch(db, delivery, lockOwner, engagement);
+    }
+    let invoice: {
+      Id: string;
+      SyncToken: string;
+      DocNumber?: string;
+      EmailStatus?: string;
+      Balance?: number;
+      TotalAmt?: number;
+      TxnTaxDetail?: { TotalTax?: number };
+    } | null = null;
+    let establishedToken: string | null = null;
+    if (delivery.invoicePendingKind === "create" && delivery.invoicePendingRequestId && delivery.invoicePendingBody) {
+      const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http);
+      if (recovered.kind === "stopped") {
+        return recovered.delivery;
+      }
+      invoice = recovered.invoice;
+      establishedToken = recovered.establishedToken;
+    } else {
+      invoice =
+        delivery.invoiceId && (!delivery.qboRealmId || delivery.qboRealmId === connection.realmId)
+          ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
+          : await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+      if (!invoice && delivery.invoiceId) {
+        invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+      }
+      if (invoice) {
+        if (!delivery.invoiceSyncToken) {
+          return markUnverifiedInvoice(
+            db,
+            delivery,
+            lockOwner,
+            engagement,
+            invoice,
+            "This invoice has no stored SyncToken, so it was left unchanged.",
+          );
+        }
+        if (invoice.SyncToken !== delivery.invoiceSyncToken) {
+          return markEditedInvoice(db, delivery, lockOwner, engagement, invoice);
+        }
+        establishedToken = delivery.invoiceSyncToken;
+      }
     }
     if (!invoice) {
       const payload = invoicePayload(delivery, engagement, customerId, connection.incomeItemId, connection.incomeItemName);
@@ -966,19 +1139,36 @@ export async function createInvoiceForDelivery(
       delivery.invoicePendingKind = "create";
       try {
         invoice = await qboCreateInvoice(connection, accessToken, payload, requestId, http);
+        establishedToken = invoice.SyncToken;
       } catch (error) {
-        invoice = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
-        if (!invoice) {
+        const found = await findInvoiceByDocNumber(connection, accessToken, docNumber, http);
+        if (!found) {
           throw error;
         }
+        const recovered = await recoverPendingCreate(db, delivery, lockOwner, engagement, connection, accessToken, http);
+        if (recovered.kind === "stopped") {
+          return recovered.delivery;
+        }
+        invoice = recovered.invoice;
+        establishedToken = recovered.establishedToken;
       }
+    }
+    if (!invoice || !establishedToken) {
+      return markUnverifiedInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        invoice ?? { Id: delivery.invoiceId ?? "", DocNumber: docNumber },
+        "This site could not establish the invoice SyncToken from its own create, so the invoice was left unchanged.",
+      );
     }
     const next: DeliveryRecord = {
       ...delivery,
       invoiceStatus: "created",
       invoiceId: invoice.Id,
       invoiceDocNumber: invoice.DocNumber ?? docNumber,
-      invoiceSyncToken: invoice.SyncToken,
+      invoiceSyncToken: establishedToken,
       invoiceEmailStatus: invoice.EmailStatus ?? "NotSet",
       invoiceBalance: invoice.Balance ?? delivery.totalAmount,
       invoiceTotal: invoice.TotalAmt ?? delivery.totalAmount,
@@ -995,7 +1185,7 @@ export async function createInvoiceForDelivery(
       await db.rememberInvoice(delivery.id, {
         invoiceId: invoice.Id,
         docNumber: invoice.DocNumber ?? docNumber,
-        syncToken: invoice.SyncToken,
+        syncToken: establishedToken,
         realmId: connection.realmId,
       });
       return settleInvoice(delivery.id, { store: db, http, notify: options?.notify });
@@ -1007,7 +1197,7 @@ export async function createInvoiceForDelivery(
       await db.rememberInvoice(delivery.id, {
         invoiceId: invoice.Id,
         docNumber: invoice.DocNumber ?? docNumber,
-        syncToken: invoice.SyncToken,
+        syncToken: establishedToken,
         realmId: connection.realmId,
       });
       return db.getDelivery(delivery.id);
@@ -1082,6 +1272,9 @@ async function settleVoidInvoice(
   const engagement = await getEngagement(delivery.engagementId);
   try {
     const { connection, accessToken } = await ensureAccessToken(db, http);
+    if (realmMismatch(delivery, connection) && delivery.invoiceId) {
+      return markRealmMismatch(db, delivery, lockOwner, engagement);
+    }
     const docNumber = invoiceDocNumber(delivery);
     let invoice = delivery.invoiceId
       ? await readInvoiceOrMissing(connection, accessToken, delivery.invoiceId, http)
@@ -1112,10 +1305,10 @@ async function settleVoidInvoice(
         invoiceId: invoice.Id,
         invoiceError: "This invoice was already sent or paid. Void it in QuickBooks.",
       });
-      if (engagement && (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString()))) {
+      if (engagement && (await db.claimAlert(`invoice-void-manual-${delivery.id}`, new Date().toISOString()))) {
         await notifyVanProblem(
           `Handle invoice in QuickBooks — ${engagement.reference}`,
-          `Delivery ${delivery.id} was voided, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Void or credit it in QuickBooks. The invoice was left unchanged.`,
+          `Delivery ${delivery.id} was voided, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Void or credit it in QuickBooks. ${correctionDetails(delivery)}. The invoice was left unchanged.`,
         );
       }
       return saved;
@@ -1161,10 +1354,10 @@ async function settleVoidInvoice(
           invoiceId: latestInvoice.Id,
           invoiceError: "This invoice was already sent or paid. Void it in QuickBooks.",
         });
-        if (engagement && (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString()))) {
+        if (engagement && (await db.claimAlert(`invoice-void-manual-${delivery.id}`, new Date().toISOString()))) {
           await notifyVanProblem(
             `Handle invoice in QuickBooks — ${engagement.reference}`,
-            `Delivery ${delivery.id} was voided, but invoice ${latestInvoice.DocNumber ?? latestInvoice.Id} was already emailed or paid. Void or credit it in QuickBooks. The invoice was left unchanged.`,
+            `Delivery ${delivery.id} was voided, but invoice ${latestInvoice.DocNumber ?? latestInvoice.Id} was already emailed or paid. Void or credit it in QuickBooks. ${correctionDetails(delivery)}. The invoice was left unchanged.`,
           );
         }
         return saved;
@@ -1217,6 +1410,9 @@ async function settleUpdatedInvoice(
   }
   try {
     const { connection, accessToken } = await ensureAccessToken(db, http);
+    if (realmMismatch(delivery, connection) && delivery.invoiceId) {
+      return markRealmMismatch(db, delivery, lockOwner, engagement);
+    }
     if (!connection.incomeItemId) {
       throw new Error("Choose a QuickBooks income item before invoices can be created.");
     }
@@ -1271,11 +1467,20 @@ async function settleUpdatedInvoice(
       if (await db.claimAlert(`invoice-manual-${delivery.id}`, new Date().toISOString())) {
         await notifyVanProblem(
           `Handle invoice in QuickBooks — ${engagement.reference}`,
-          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Update it in QuickBooks. The invoice was left unchanged.`,
+          `Delivery ${delivery.id} was corrected, but invoice ${invoice.DocNumber ?? invoice.Id} was already emailed or paid. Enter ${correctionDetails(delivery)} in QuickBooks. The invoice was left unchanged.`,
         );
       }
       return saved;
-    } else if (delivery.invoiceSyncToken && invoice.SyncToken !== delivery.invoiceSyncToken) {
+    } else if (!delivery.invoiceSyncToken) {
+      return markUnverifiedInvoice(
+        db,
+        delivery,
+        lockOwner,
+        engagement,
+        invoice,
+        "This invoice has no stored SyncToken, so it was left unchanged.",
+      );
+    } else if (invoice.SyncToken !== delivery.invoiceSyncToken) {
       return markEditedInvoice(db, delivery, lockOwner, engagement, invoice);
     } else {
       const payload = {
@@ -1430,7 +1635,7 @@ export async function correctDelivery(input: {
     afterJson: JSON.stringify(next),
   });
   if (applied === "missing") {
-    throw new AgentError("Delivery not found.");
+    throw new AgentError("This delivery changed. Reload and try again.");
   }
   if (applied === "capacity") {
     throw new AgentError("This correction would exceed reserved capacity.");

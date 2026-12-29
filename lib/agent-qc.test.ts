@@ -87,10 +87,11 @@ function sqliteD1() {
   return {
     prepare: (sql: string) => make(sql),
     batch: async (statements: Stmt[]) => {
+      const results = [];
       for (const statement of statements) {
-        await statement.run();
+        results.push(await statement.run());
       }
-      return [];
+      return results;
     },
   };
 }

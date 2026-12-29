@@ -27,7 +27,7 @@ type D1Statement = {
 };
 type D1Binding = {
   prepare(query: string): D1Statement;
-  batch(statements: D1Statement[]): Promise<unknown>;
+  batch(statements: D1Statement[]): Promise<Array<{ meta?: { changes?: number } }>>;
 };
 
 export type AgentStore = {
@@ -1420,9 +1420,7 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           .prepare(
             `INSERT INTO delivery_audit (id, delivery_id, action, reason, actor, at, before_json, after_json)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (
-               SELECT 1 FROM deliveries WHERE id = ? AND row_version = ? AND status = 'corrected'
-             )`,
+             WHERE changes() > 0`,
           )
           .bind(
             audit.id,
@@ -1433,15 +1431,13 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             audit.at,
             audit.beforeJson,
             audit.afterJson,
-            next.id,
-            next.rowVersion + 1,
           ),
       ]);
-      void results;
-      const current = await this.getDelivery(next.id);
-      if (current && current.status === "corrected" && current.rowVersion === next.rowVersion + 1) {
+      const changed = Number(results[0]?.meta?.changes ?? 0);
+      if (changed > 0) {
         return "ok";
       }
+      const current = await this.getDelivery(next.id);
       if (!current || current.status === "voided" || current.rowVersion !== next.rowVersion) {
         return "missing";
       }

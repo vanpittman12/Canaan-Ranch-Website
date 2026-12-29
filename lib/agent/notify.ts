@@ -26,6 +26,7 @@ async function sendOrStub(email: NewEngagementEmail, http?: NotifyHttp): Promise
     console.info("[notify] stub: agent/QBO email (Gmail OAuth secrets unset)", {
       to: email.to,
       subject: email.subject,
+      text: email.text,
     });
     return { mode: "stub", sent: false };
   }
