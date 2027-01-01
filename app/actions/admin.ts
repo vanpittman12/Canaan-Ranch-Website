@@ -318,6 +318,23 @@ export async function approveReservationLetterSend(
     };
   }
 
+  const { firmsEnabled } = await import("@/lib/feature-flags");
+  if (firmsEnabled()) {
+    try {
+      const { issueReservationLetter } = await import("@/lib/agent/firms");
+      await issueReservationLetter({
+        engagementId,
+        actorKind: "admin",
+        actorLabel: "Canaan Preserve",
+      });
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Unable to send the reservation letter." };
+    }
+    revalidatePath("/admin");
+    revalidatePath(`/admin/engagements/${engagementId}`);
+    redirect(`/admin/engagements/${engagementId}`);
+  }
+
   const { engagement: next, result } = await approveAndSendReservationLetter(engagement);
   await saveEngagement(next);
   if (!result.sent) {

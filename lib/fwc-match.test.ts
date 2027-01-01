@@ -1257,6 +1257,7 @@ describe("FWC permit matching", () => {
       deactivatedAt: null,
       createdAt: new Date().toISOString(),
       fwcAgentGta: "GTA-99-90001A",
+      firmId: null,
     });
     await applyMigration(runtimeFirst);
     expect((await runtimeAgents.getAgent("agent-runtime"))?.fwcAgentGta).toBe("GTA-99-90001A");
@@ -1287,6 +1288,7 @@ describe("FWC permit matching", () => {
       deactivatedAt: null,
       createdAt: new Date().toISOString(),
       fwcAgentGta: "GTA-99-90001A",
+      firmId: null,
     });
     expect((await migratedAgents.getAgent("agent-migration"))?.fwcAgentGta).toBe("GTA-99-90001A");
   });

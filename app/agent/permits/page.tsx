@@ -3,6 +3,8 @@ import Link from "next/link";
 import { logoutAgent, requireAgent } from "@/app/actions/agent";
 import { SiteHeader } from "@/components/site-header";
 import { getEngagement } from "@/lib/store";
+import { firmsEnabled } from "@/lib/feature-flags";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +14,9 @@ export const metadata: Metadata = {
 
 export default async function AgentPermitsPage() {
   const session = await requireAgent();
+  if (firmsEnabled()) {
+    redirect("/agent/engagements");
+  }
   const store = await (await import("@/lib/agent/store")).getAgentStore();
   const rows = await Promise.all(
     session.permits.map(async (permit) => {

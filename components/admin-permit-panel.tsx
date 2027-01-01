@@ -13,7 +13,7 @@ import {
 import { AdminFwcPermit } from "@/components/admin-fwc-permit";
 import { AdminPortalForm } from "@/components/admin-portal-form";
 import { formatEastern } from "@/lib/agent/dates";
-import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, firmsEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { getAgentStore } from "@/lib/agent/store";
 import { loadAdminFwcViews } from "@/lib/fwc/service";
 import type { Engagement } from "@/lib/types";
@@ -35,15 +35,16 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
   const agents = (await store.listAgents()).filter((agent) => agent.status === "active");
   const portalOn = agentPortalEnabled();
   const fwcOn = fwcMatchEnabled();
+  const firmsOn = firmsEnabled();
   const fwcViews = fwcOn ? await loadAdminFwcViews(engagement.id) : [];
 
   return (
     <section className="surface-card">
       <h2 className="type-h2 text-forest">FWC permits and deliveries</h2>
       <p className="mt-2 text-sm text-muted">
-        Assign each FWC permit to a Canaan Preserve agent. This is not the buyer’s authorized agent
-        from the intake. Add agents on the Canaan agents page. Invites go out only when the agent
-        portal is on.
+        {firmsOn
+          ? "Add each FWC permit for this engagement. Firm access is set by the agent firm assignment above, not by a single login."
+          : "Assign each FWC permit to a Canaan Preserve agent. This is not the buyer’s authorized agent from the intake. Add agents on the Canaan agents page. Invites go out only when the agent portal is on."}
       </p>
       <p className="mt-2 text-sm">
         <a className="text-forest underline" href="/admin/agents">
@@ -56,6 +57,7 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
           <span className="type-label">FWC permit number</span>
           <input id="permitNumber" className="field-control" name="permitNumber" required />
         </label>
+        {firmsOn ? null : (
         <label className="block" htmlFor="agentId">
           <span className="type-label">Canaan agent</span>
           <select id="agentId" className="field-control" name="agentId" defaultValue="">
@@ -67,6 +69,7 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
             ))}
           </select>
         </label>
+        )}
         <button className="btn-secondary" type="submit">
           Add permit
         </button>
@@ -76,13 +79,16 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
         {permits.map((permit) => (
           <li key={permit.id} className="rounded-[12px] border border-line p-4 text-sm">
             <p className="font-medium text-ink">
-              {permit.permitNumber} · {permit.agentName || "Unassigned"}
-              {permit.agentEmail ? ` · ${permit.agentEmail}` : ""}
+              {permit.permitNumber}
+              {firmsOn ? "" : ` · ${permit.agentName || "Unassigned"}`}
+              {!firmsOn && permit.agentEmail ? ` · ${permit.agentEmail}` : ""}
             </p>
+            {firmsOn ? null : (
             <p className="text-muted">
               {permit.agentId ? "Assigned" : "Needs reassigning"}
             </p>
-            {permit.status === "active" ? (
+            )}
+            {permit.status === "active" && !firmsOn ? (
               <div className="mt-3 space-y-2">
                 <AdminPortalForm
                   action={assignEngagementPermit.bind(null, permit.id, engagement.id)}

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
 import { DocumentDesk } from "@/components/document-desk";
+import { AdminFirmAssignment } from "@/components/admin-firm-assignment";
 import { AdminPermitPanel } from "@/components/admin-permit-panel";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
 import { MarkDeclinedForm } from "@/components/mark-declined-form";
@@ -197,6 +198,8 @@ export default async function AdminEngagementPage({
                 </Link>
               </div>
             </section>
+
+            <AdminFirmAssignment engagement={engagement} />
 
             <AdminPermitPanel engagement={engagement} />
 
