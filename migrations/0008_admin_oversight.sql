@@ -1,4 +1,4 @@
--- Admin oversight. Additive only. Does not edit 0001–0006.
+-- Admin oversight. Additive only. Does not edit 0001–0007.
 -- Also created lazily at runtime by lib/admin/schema.ts.
 
 CREATE TABLE IF NOT EXISTS admin_notes (
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS invoice_payment_snapshots (
   date_last_paid TEXT,
   balance REAL,
   total_amt REAL,
+  total_tax REAL,
+  pretax_amt REAL,
   due_date TEXT,
   email_status TEXT,
   payments_json TEXT,

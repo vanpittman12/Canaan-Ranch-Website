@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 
 const LINKS = [
   { href: "/admin", label: "Overview" },
@@ -16,10 +16,12 @@ export function AdminNav({ current }: { current?: string }) {
   }
   const links = [
     ...LINKS,
+    ...(firmsEnabled() ? [{ href: "/admin/commissions", label: "Commissions" }] : []),
     ...(qboSetupEnabled()
       ? [
           { href: "/admin/quickbooks", label: "QuickBooks" },
           { href: "/admin/agents", label: "Canaan agents" },
+          ...(firmsEnabled() ? [{ href: "/admin/firms", label: "Agent firms" }] : []),
         ]
       : []),
   ];

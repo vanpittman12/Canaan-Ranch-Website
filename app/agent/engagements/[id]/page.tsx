@@ -123,10 +123,25 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
                   {delivery.juveniles === 1 ? "" : "s"}
                   {delivery.invoiceAmount != null ? ` · ${formatUsd(delivery.invoiceAmount)}` : ""}
                   {` · ${delivery.invoiceState}`}
+                  {view.payments?.invoices.find((row) => row.deliveryId === delivery.id)?.paymentStatus
+                    ? ` · ${view.payments.invoices.find((row) => row.deliveryId === delivery.id)?.paymentStatus}`
+                    : ""}
+                  {view.payments?.invoices.find((row) => row.deliveryId === delivery.id)?.amountPaid != null
+                    ? ` · paid ${formatUsd(view.payments.invoices.find((row) => row.deliveryId === delivery.id)!.amountPaid!)}`
+                    : ""}
+                  {view.payments?.invoices.find((row) => row.deliveryId === delivery.id)?.commissionCents != null
+                    ? ` · commission ${formatUsd(view.payments.invoices.find((row) => row.deliveryId === delivery.id)!.commissionCents! / 100)} (${view.payments.invoices.find((row) => row.deliveryId === delivery.id)?.commissionState})`
+                    : ""}
                 </li>
               ))}
             </ul>
           )}
+          {view.payments ? (
+            <p className="mt-3 text-sm text-muted">
+              Commission pending {formatUsd(view.payments.totals.pending / 100)} · owed{" "}
+              {formatUsd(view.payments.totals.owed / 100)} · paid {formatUsd(view.payments.totals.paid / 100)}
+            </p>
+          ) : null}
         </section>
       </main>
     </div>

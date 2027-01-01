@@ -11,9 +11,9 @@ export function siteCapacityTotal() {
   return DEFAULT_TOTAL_CAPACITY;
 }
 
-/** A reservation counts only after the reservation letter has been issued (sent). */
-export function letterIssued(engagement: Pick<Engagement, "reservationLetter" | "status">) {
-  return engagement.reservationLetter.status === "sent" && Boolean(engagement.reservationLetter.sentAt);
+/** Reserved only when reservation_letter_issues.issued_at is set. */
+export function letterIssued(engagementId: string, issuedIds: Iterable<string>) {
+  return new Set(issuedIds).has(engagementId);
 }
 
 export function deliveredCount(
@@ -38,9 +38,11 @@ function liveDeliveries(deliveries: DeliveryRecord[]) {
 export function capacityTotals(input: {
   engagements: Engagement[];
   deliveries: DeliveryRecord[];
+  issuedIds: Iterable<string>;
   totalCapacity?: number;
 }) {
-  const reservedEngagements = input.engagements.filter(letterIssued);
+  const issued = new Set(input.issuedIds);
+  const reservedEngagements = input.engagements.filter((row) => issued.has(row.id));
   const reservedIds = new Set(reservedEngagements.map((row) => row.id));
   const reserved = reservedEngagements.reduce((sum, row) => sum + row.intake.tortoiseCount, 0);
   const live = liveDeliveries(input.deliveries);

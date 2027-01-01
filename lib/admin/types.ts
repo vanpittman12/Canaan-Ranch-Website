@@ -33,6 +33,8 @@ export type PaymentSnapshot = {
   dateLastPaid: string | null;
   balance: number | null;
   totalAmt: number | null;
+  totalTax: number | null;
+  pretaxAmt: number | null;
   dueDate: string | null;
   emailStatus: string | null;
   payments: PaymentLine[];

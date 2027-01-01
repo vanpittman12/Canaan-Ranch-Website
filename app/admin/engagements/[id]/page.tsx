@@ -24,7 +24,8 @@ import { getAgentStore } from "@/lib/agent/store";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { formatGopherTortoiseCount } from "@/lib/intake-steps";
-import { addOneYear, dealEconomics, formatLongDate, formatUsd } from "@/lib/money";
+import { engagementRates } from "@/lib/agent/rates";
+import { addOneYear, formatLongDate, formatUsd } from "@/lib/money";
 import { getEngagement } from "@/lib/store";
 import {
   buyerNoticeAddress,
@@ -48,7 +49,11 @@ export default async function AdminEngagementPage({
     notFound();
   }
   const seam = describeDocuSignSeam();
-  const economics = dealEconomics(engagement.intake);
+  const rates = engagementRates(engagement);
+  const economics = {
+    rateFormatted: formatUsd(rates.adultRate),
+    totalFormatted: formatUsd(engagement.intake.tortoiseCount * rates.adultRate),
+  };
   const oversight = adminOversightEnabled();
   const notes = oversight ? await (await getAdminStore()).listNotes(engagement.id) : [];
   const history = oversight ? await loadEngagementHistory(engagement) : [];

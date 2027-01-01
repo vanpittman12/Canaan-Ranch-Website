@@ -1,4 +1,4 @@
-/** Runtime schema matching migrations/0007_admin_oversight.sql. Additive only. */
+/** Runtime schema matching migrations/0008_admin_oversight.sql. Additive only. */
 export const ADMIN_OVERSIGHT_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS admin_notes (
     id TEXT PRIMARY KEY,
@@ -28,6 +28,8 @@ export const ADMIN_OVERSIGHT_SCHEMA = [
     date_last_paid TEXT,
     balance REAL,
     total_amt REAL,
+    total_tax REAL,
+    pretax_amt REAL,
     due_date TEXT,
     email_status TEXT,
     payments_json TEXT,

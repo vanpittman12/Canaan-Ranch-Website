@@ -7,9 +7,12 @@ import { buildPermitView, deliveredOnPermit } from "../fwc/warnings";
 import { getDraftStore } from "../intake-drafts";
 import { businessDateOnly } from "../money";
 import { listEngagements } from "../store";
-import { capacityTotals, engagementExpirationDate, letterIssued } from "./capacity";
+import { capacityTotals, engagementExpirationDate } from "./capacity";
+import { commissionTotals, loadCommissionRows } from "./commission";
 import { paymentTotals } from "./payments";
 import { getAdminStore } from "./store";
+import { getFirmStore } from "../agent/firm-store";
+import { firmsEnabled } from "../feature-flags";
 import { NEAR_EXPIRATION_DAYS, type AttentionItem } from "./types";
 
 function daysUntil(date: string, today: string) {
@@ -26,7 +29,14 @@ export async function loadAdminOverview(now: Date = new Date()) {
   const agents = qboSetupEnabled() ? await getAgentStore() : null;
   const deliveries = agents ? await agents.listAllDeliveries() : [];
   const permits = agents ? await agents.listAllPermits() : [];
-  const capacity = capacityTotals({ engagements, deliveries });
+  let issuedIds: string[] = [];
+  try {
+    issuedIds = await (await getFirmStore()).listIssuedEngagementIds();
+  } catch (error) {
+    console.error("[admin-oversight] letter issues load failed", error);
+  }
+  const capacity = capacityTotals({ engagements, deliveries, issuedIds });
+  const commissions = firmsEnabled() ? await loadCommissionRows() : [];
   const admin = await getAdminStore();
   const snapshots = await admin.listSnapshots();
   const refresh = await admin.getRefreshState();
@@ -86,7 +96,7 @@ export async function loadAdminOverview(now: Date = new Date()) {
     }
     const expiration = engagementExpirationDate(engagement);
     const today = businessDateOnly(now.toISOString());
-    if (letterIssued(engagement) && expiration) {
+    if (issuedIds.includes(engagement.id) && expiration) {
       const left = daysUntil(expiration, today);
       if (left <= NEAR_EXPIRATION_DAYS) {
         attention.push({
@@ -175,6 +185,8 @@ export async function loadAdminOverview(now: Date = new Date()) {
     drafts,
     attention,
     payments,
+    commissions,
+    commissionTotals: commissionTotals(commissions),
     refresh,
     snapshots,
     featureCounts: {

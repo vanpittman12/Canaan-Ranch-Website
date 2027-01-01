@@ -111,6 +111,8 @@ function snapshotFromDb(row: Record<string, unknown>): PaymentSnapshot {
     dateLastPaid: row.date_last_paid ? String(row.date_last_paid) : null,
     balance: row.balance == null ? null : Number(row.balance),
     totalAmt: row.total_amt == null ? null : Number(row.total_amt),
+    totalTax: row.total_tax == null ? null : Number(row.total_tax),
+    pretaxAmt: row.pretax_amt == null ? null : Number(row.pretax_amt),
     dueDate: row.due_date ? String(row.due_date) : null,
     emailStatus: row.email_status ? String(row.email_status) : null,
     payments: parsePayments(row.payments_json ? String(row.payments_json) : null),
@@ -178,6 +180,13 @@ export function createD1AdminStore(db: D1Binding): AdminOversightStore {
       return;
     }
     await db.batch(ADMIN_OVERSIGHT_SCHEMA.map((sql) => db.prepare(sql)));
+    for (const column of ["total_tax REAL", "pretax_amt REAL"]) {
+      try {
+        await db.prepare(`ALTER TABLE invoice_payment_snapshots ADD COLUMN ${column}`).run();
+      } catch {
+        // Column already exists on databases created from the current schema.
+      }
+    }
     d1Ready.add(db);
   };
 
@@ -258,9 +267,9 @@ export function createD1AdminStore(db: D1Binding): AdminOversightStore {
         .prepare(
           `INSERT INTO invoice_payment_snapshots (
             delivery_id, engagement_id, qbo_invoice_id, doc_number, status, amount_paid,
-            date_last_paid, balance, total_amt, due_date, email_status, payments_json,
+            date_last_paid, balance, total_amt, total_tax, pretax_amt, due_date, email_status, payments_json,
             last_refreshed, last_error
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(delivery_id) DO UPDATE SET
             engagement_id=excluded.engagement_id,
             qbo_invoice_id=excluded.qbo_invoice_id,
@@ -270,6 +279,8 @@ export function createD1AdminStore(db: D1Binding): AdminOversightStore {
             date_last_paid=excluded.date_last_paid,
             balance=excluded.balance,
             total_amt=excluded.total_amt,
+            total_tax=excluded.total_tax,
+            pretax_amt=excluded.pretax_amt,
             due_date=excluded.due_date,
             email_status=excluded.email_status,
             payments_json=excluded.payments_json,
@@ -286,6 +297,8 @@ export function createD1AdminStore(db: D1Binding): AdminOversightStore {
           snapshot.dateLastPaid,
           snapshot.balance,
           snapshot.totalAmt,
+          snapshot.totalTax,
+          snapshot.pretaxAmt,
           snapshot.dueDate,
           snapshot.emailStatus,
           JSON.stringify(snapshot.payments),

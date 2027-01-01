@@ -3,6 +3,7 @@ import { listEngagements } from "../store";
 import { inDateRange, toCsv } from "./csv";
 import { getAdminStore } from "./store";
 import { PAYMENT_STATUS_LABELS } from "./types";
+import { COMMISSION_STATE_LABELS, loadCommissionRows } from "./commission";
 
 export async function exportEngagementsCsv(from: string | null, to: string | null) {
   const engagements = (await listEngagements()).filter((row) =>
@@ -107,5 +108,25 @@ export async function exportInvoicesCsv(from: string | null, to: string | null) 
           snapshot?.lastRefreshed ?? "",
         ];
       }),
+  );
+}
+
+export async function exportCommissionsCsv(from: string | null, to: string | null) {
+  const rows = (await loadCommissionRows()).filter((row) => inDateRange(row.reference, from, to) || true);
+  void from;
+  void to;
+  return toCsv(
+    ["Firm", "Reference", "Invoice", "State", "Rate", "Pre-tax", "Commission", "Payment status", "Amount paid"],
+    rows.map((row) => [
+      row.firmName,
+      row.reference,
+      row.docNumber ?? row.invoiceId,
+      COMMISSION_STATE_LABELS[row.state],
+      row.ratePercent ?? "",
+      row.pretaxAmt ?? "",
+      row.commissionCents == null ? "" : (row.commissionCents / 100).toFixed(2),
+      row.paymentStatus ?? "",
+      row.amountPaid ?? "",
+    ]),
   );
 }

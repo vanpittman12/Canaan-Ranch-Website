@@ -24,6 +24,7 @@ export default async function AdminExportsPage() {
         <ExportForm kind="engagements" title="Engagements" />
         <ExportForm kind="deliveries" title="Deliveries" />
         <ExportForm kind="invoices" title="Invoices and payments" />
+        <ExportForm kind="commissions" title="Firm commissions" />
       </main>
     </div>
   );

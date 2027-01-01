@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { ADMIN_COOKIE, verifyAdminSession } from "@/lib/auth";
 import { csvResponse } from "@/lib/admin/csv";
-import { exportDeliveriesCsv, exportEngagementsCsv, exportInvoicesCsv } from "@/lib/admin/exports";
+import { exportCommissionsCsv, exportDeliveriesCsv, exportEngagementsCsv, exportInvoicesCsv } from "@/lib/admin/exports";
 import { adminOversightEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +29,9 @@ export async function GET(
   }
   if (kind === "invoices") {
     return csvResponse("canaan-invoices.csv", await exportInvoicesCsv(from, to));
+  }
+  if (kind === "commissions") {
+    return csvResponse("canaan-commissions.csv", await exportCommissionsCsv(from, to));
   }
   return new Response("Not found.", { status: 404 });
 }

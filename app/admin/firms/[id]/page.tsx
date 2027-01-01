@@ -18,7 +18,8 @@ import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { getFirmStore } from "@/lib/agent/firm-store";
 import { getAgentStore } from "@/lib/agent/store";
-import { firmsEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled } from "@/lib/feature-flags";
+import { loadCommissionRows } from "@/lib/admin/commission";
 import { formatUsd } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
@@ -42,6 +43,9 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
   const firms = (await store.listFirms()).filter((row) => row.status === "active");
   const audit = await store.listCommissionAudit({ firmId: firm.id });
   const payouts = await store.listPayouts(firm.id);
+  const owed = adminOversightEnabled()
+    ? (await loadCommissionRows({ firmId: firm.id })).filter((row) => row.state === "owed")
+    : [];
 
   return (
     <div className="min-h-screen bg-paper">
@@ -177,13 +181,25 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
         <section className="surface-card mt-6">
           <h2 className="type-h2 text-forest">Record a paid commission</h2>
           <p className="mt-2 text-sm text-muted">
-            Enter a payout after you have paid it. This page does not calculate what is owed.
+            Enter a payout after you have paid it. Select the owed invoices this payout covers.
           </p>
           <FirmAdminForm action={recordAdminCommissionPayout.bind(null, firm.id)} className="mt-4 space-y-3">
             <input className="field-control" name="amount" placeholder="Amount paid" required />
             <input className="field-control" type="date" name="paidDate" required />
             <input className="field-control" name="reference" placeholder="Reference" />
-            <input className="field-control" name="invoiceIds" placeholder="Invoice ids, separated by commas" required />
+            {owed.length > 0 ? (
+              <fieldset className="space-y-2">
+                <legend className="type-label">Owed invoices</legend>
+                {owed.map((row) => (
+                  <label key={row.deliveryId} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" name="invoiceIds" value={row.invoiceId} />
+                    {row.reference} · {row.docNumber ?? row.invoiceId}
+                  </label>
+                ))}
+              </fieldset>
+            ) : (
+              <input className="field-control" name="invoiceIds" placeholder="Invoice ids, separated by commas" required />
+            )}
             <input className="field-control" name="note" placeholder="Note" />
             <button className="btn-secondary" type="submit">
               Record payout

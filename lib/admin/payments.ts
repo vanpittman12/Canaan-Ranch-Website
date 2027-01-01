@@ -110,6 +110,9 @@ export function snapshotFromInvoice(input: {
     input.delivery.invoiceStatus === "voided" ||
     (input.invoice.TotalAmt === 0 && /voided/i.test(input.invoice.PrivateNote ?? ""));
   const totalAmt = input.invoice.TotalAmt ?? null;
+  const totalTax = input.invoice.TxnTaxDetail?.TotalTax ?? null;
+  const pretaxAmt =
+    totalAmt == null ? null : totalTax == null ? totalAmt : Math.round((totalAmt - totalTax) * 100) / 100;
   const balance = input.invoice.Balance ?? null;
   const payments = paymentLinesFromInvoice(input.invoice, input.payments);
   const amountPaid =
@@ -131,6 +134,8 @@ export function snapshotFromInvoice(input: {
     dateLastPaid: payments.at(-1)?.date ?? null,
     balance,
     totalAmt,
+    totalTax,
+    pretaxAmt,
     dueDate: input.invoice.DueDate ?? null,
     emailStatus: input.invoice.EmailStatus ?? null,
     payments,
@@ -265,6 +270,8 @@ export async function refreshPaymentSnapshots(options?: {
       lastSuccessAt: refreshedAt,
       lastError: null,
     });
+    const { alertReversedCommissions } = await import("./commission");
+    await alertReversedCommissions();
     return { skipped: false, refreshed };
   } catch (error) {
     const message = error instanceof Error ? error.message : "QuickBooks payment read failed.";

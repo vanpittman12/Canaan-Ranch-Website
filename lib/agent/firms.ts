@@ -15,6 +15,7 @@ import { isRealCalendarDate } from "./dates";
 import { getFirmStore, type FirmStore } from "./firm-store";
 import { engagementPricing } from "./rates";
 import { getAgentStore, type AgentStore } from "./store";
+import { adminOversightEnabled } from "../feature-flags";
 import { isPlausibleEmail, normalizeEmail } from "./tokens";
 import type {
   CommissionPayoutRecord,
@@ -666,6 +667,39 @@ export async function loadFirmEngagementView(
       invoiceAmount: firmInvoiceAmount(delivery),
       invoiceState: firmInvoiceState(delivery),
     })),
+    payments: adminOversightEnabled()
+      ? await firmPaymentCommissionView(firm.id, engagement.id, deliveries)
+      : null,
+  };
+}
+
+async function firmPaymentCommissionView(
+  firmId: string,
+  engagementId: string,
+  deliveries: DeliveryRecord[],
+) {
+  const { loadCommissionRows, commissionTotals } = await import("../admin/commission");
+  const { getAdminStore } = await import("../admin/store");
+  const rows = (await loadCommissionRows({ firmId })).filter((row) => row.engagementId === engagementId);
+  const snapshots = await (await getAdminStore()).listSnapshots();
+  const byDelivery = new Map(snapshots.map((row) => [row.deliveryId, row]));
+  return {
+    invoices: deliveries
+      .filter((delivery) => delivery.invoiceId)
+      .map((delivery) => {
+        const snapshot = byDelivery.get(delivery.id);
+        const commission = rows.find((row) => row.deliveryId === delivery.id);
+        return {
+          deliveryId: delivery.id,
+          invoiceId: delivery.invoiceId,
+          docNumber: delivery.invoiceDocNumber,
+          paymentStatus: snapshot?.status ?? null,
+          amountPaid: snapshot?.amountPaid ?? null,
+          commissionCents: commission?.commissionCents ?? null,
+          commissionState: commission?.state ?? null,
+        };
+      }),
+    totals: commissionTotals(rows),
   };
 }
 

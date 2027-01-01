@@ -5,6 +5,7 @@ import { RefreshPaymentsForm } from "@/components/refresh-payments-form";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { formatUsdAmount } from "@/lib/admin/payments";
+import { firmsEnabled } from "@/lib/feature-flags";
 import { loadAdminOverview } from "@/lib/admin/overview";
 
 export async function AdminOverview() {
@@ -71,6 +72,25 @@ export async function AdminOverview() {
             </Link>
           </p>
         </section>
+
+        {firmsEnabled() ? (
+          <section className="mt-8">
+            <h2 className="type-h2 text-forest">Firm commissions</h2>
+            <p className="mt-2 text-sm text-muted">
+              Commission uses the pre-tax invoice total. Pending stays pending until the invoice is fully paid.
+            </p>
+            <dl className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
+              <Stat label="Pending" value={formatUsdAmount(data.commissionTotals.pending / 100)} />
+              <Stat label="Owed" value={formatUsdAmount(data.commissionTotals.owed / 100)} />
+              <Stat label="Paid" value={formatUsdAmount(data.commissionTotals.paid / 100)} />
+            </dl>
+            <p className="mt-3 text-sm">
+              <Link className="text-forest underline" href="/admin/commissions">
+                See commissions by firm
+              </Link>
+            </p>
+          </section>
+        ) : null}
 
         <section className="mt-8">
           <h2 className="type-h2 text-forest">Needs attention</h2>

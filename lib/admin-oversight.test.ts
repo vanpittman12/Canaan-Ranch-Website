@@ -35,7 +35,8 @@ import { POST as refreshPaymentsCron } from "@/app/api/admin/payments/refresh/ro
 import { addAdminNote, deleteAdminNote, refreshPaymentsNow } from "@/app/actions/oversight";
 import { ADMIN_COOKIE, createAdminSession } from "./auth";
 import { CRON_AUTH_HEADER, ADMIN_PAYMENT_REFRESH_LABEL, cronAuthToken } from "./cron-auth";
-import { capacityTotals, letterIssued, siteCapacityTotal } from "./admin/capacity";
+import { capacityTotals, siteCapacityTotal } from "./admin/capacity";
+import { getFirmStore, resetFirmStoreForTests } from "./agent/firm-store";
 import { csvCell, toCsv } from "./admin/csv";
 import { exportEngagementsCsv, exportInvoicesCsv } from "./admin/exports";
 import { loadEngagementHistory } from "./admin/history";
@@ -100,6 +101,17 @@ async function seedEngagement(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   await saveEngagement(next);
+  if (next.reservationLetter.status === "sent" && next.reservationLetter.sentAt) {
+    const firms = await getFirmStore();
+    const owner = crypto.randomUUID();
+    await firms.claimLetterIssue(next.id, owner, Date.now(), 60_000);
+    await firms.completeLetterIssue(next.id, owner, {
+      issuedAt: next.reservationLetter.sentAt,
+      issuedByKind: "admin",
+      issuedById: null,
+      issuedByLabel: "Canaan Preserve",
+    });
+  }
   return next;
 }
 
@@ -226,6 +238,7 @@ beforeEach(() => {
   resetFwcStoreForTests();
   resetAdminStoreForTests();
   resetDraftStoreForTests();
+  resetFirmStoreForTests();
   resetQboMockState();
 });
 
@@ -240,9 +253,10 @@ describe("admin oversight capacity", () => {
       reservationLetter: { ...emptyReservationLetter(), status: "awaiting_send" },
       intake: { ...intake, tortoiseCount: 5, buyerLegalName: "Waiting Buyer LLC" },
     });
-    expect(letterIssued(issued)).toBe(true);
-    expect(letterIssued(waiting)).toBe(false);
-    const totals = capacityTotals({ engagements: [issued, waiting], deliveries: [] });
+    const issuedIds = await (await getFirmStore()).listIssuedEngagementIds();
+    expect(issuedIds).toContain(issued.id);
+    expect(issuedIds).not.toContain(waiting.id);
+    const totals = capacityTotals({ engagements: [issued, waiting], deliveries: [], issuedIds });
     expect(totals.reserved).toBe(8);
     expect(totals.openReservations).toBe(1);
   });
@@ -257,6 +271,7 @@ describe("admin oversight capacity", () => {
     const totals = capacityTotals({
       engagements: [hidden],
       deliveries: await store.listAllDeliveries(),
+      issuedIds: await (await getFirmStore()).listIssuedEngagementIds(),
     });
     expect(totals.reserved).toBe(8);
     expect(totals.delivered).toBe(3);
@@ -275,6 +290,7 @@ describe("admin oversight capacity", () => {
           status: "submitted",
         } as never,
       ],
+      issuedIds: [issued.id],
     });
     expect(totals.remaining).toBe(2990);
     expect(totals.overCapacity).toBe(false);
@@ -282,7 +298,7 @@ describe("admin oversight capacity", () => {
 
   it("marks over capacity as informational when remaining goes below zero", async () => {
     const issued = await seedEngagement({ intake: { ...intake, tortoiseCount: 3001 } });
-    const totals = capacityTotals({ engagements: [issued], deliveries: [] });
+    const totals = capacityTotals({ engagements: [issued], deliveries: [], issuedIds: [issued.id] });
     expect(totals.remaining).toBe(-1);
     expect(totals.overCapacity).toBe(true);
     expect(totals.remainingNote).toMatch(/does not block/i);
@@ -520,8 +536,8 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     expect(notes).toEqual([]);
   });
 
-  it("applies migration 0007 on fresh, main, and #82 databases", async () => {
-    const migration = readFileSync("migrations/0007_admin_oversight.sql", "utf8");
+  it("applies migration 0008 on fresh, main, #82, and #84 databases", async () => {
+    const migration = readFileSync("migrations/0008_admin_oversight.sql", "utf8");
     const statements = migration
       .split(";")
       .map((part) => part.replace(/--.*$/gm, "").trim())
@@ -537,7 +553,7 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     }
 
     const fresh = sqliteD1();
-    await apply(fresh, ["migrations/0007_admin_oversight.sql"]);
+    await apply(fresh, ["migrations/0008_admin_oversight.sql"]);
     const freshStore = createD1AdminStore(fresh);
     await freshStore.addNote({
       id: "n1",
@@ -555,7 +571,7 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
       "migrations/0003_intake_drafts.sql",
       "migrations/0004_docusign_missing_envelopes.sql",
     ]);
-    await apply(mainDb, ["migrations/0007_admin_oversight.sql"]);
+    await apply(mainDb, ["migrations/0008_admin_oversight.sql"]);
     const mainStore = createD1AdminStore(mainDb);
     expect(await mainStore.listSnapshots()).toEqual([]);
 
@@ -571,7 +587,21 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     for (const sql of ADMIN_OVERSIGHT_SCHEMA) {
       await pr82.prepare(sql).run();
     }
-    await apply(pr82, ["migrations/0007_admin_oversight.sql"]);
+    await apply(pr82, ["migrations/0007_agent_firms.sql", "migrations/0008_admin_oversight.sql"]);
+
+    const pr84 = sqliteD1();
+    await apply(pr84, [
+      "migrations/0001_create_engagements.sql",
+      "migrations/0002_security_state.sql",
+      "migrations/0003_intake_drafts.sql",
+      "migrations/0004_docusign_missing_envelopes.sql",
+      "migrations/0005_agent_portal.sql",
+      "migrations/0006_fwc_match.sql",
+      "migrations/0007_agent_firms.sql",
+    ]);
+    await apply(pr84, ["migrations/0008_admin_oversight.sql"]);
+    const pr84Store = createD1AdminStore(pr84);
+    expect(await pr84Store.listNotes("missing")).toEqual([]);
     const pr82Store = createD1AdminStore(pr82);
     await pr82Store.saveRefreshState({
       lastAttemptAt: "2026-01-01T00:00:00.000Z",

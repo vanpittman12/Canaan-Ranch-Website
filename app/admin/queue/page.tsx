@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/site-header";
 import { StatusBadge } from "@/components/status-badge";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
-import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { AdminNav } from "@/components/admin-nav";
 import { notFound } from "next/navigation";
 import { listEngagements } from "@/lib/store";
@@ -101,6 +101,7 @@ export default async function AdminQueuePage({
             <>
               <FilterLink href="/admin/quickbooks" active={false} label="QuickBooks" />
               <FilterLink href="/admin/agents" active={false} label="Canaan agents" />
+              {firmsEnabled() ? <FilterLink href="/admin/firms" active={false} label="Agent firms" /> : null}
             </>
           ) : null}
         </div>

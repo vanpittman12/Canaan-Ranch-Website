@@ -44,6 +44,7 @@ yarn-error.log*
 /data/agent-firms.json
 /data/fwc-match.json
 /data/admin-oversight.json
+/data/agent-firms.json
 /data/uploads/*
 !/data/uploads/.gitkeep
 
