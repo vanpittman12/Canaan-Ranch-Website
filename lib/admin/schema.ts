@@ -1,0 +1,47 @@
+/** Runtime schema matching migrations/0007_admin_oversight.sql. Additive only. */
+export const ADMIN_OVERSIGHT_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS admin_notes (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS admin_notes_engagement ON admin_notes(engagement_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS admin_events (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    detail TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS admin_events_engagement ON admin_events(engagement_id, at)`,
+  `CREATE TABLE IF NOT EXISTS invoice_payment_snapshots (
+    delivery_id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    qbo_invoice_id TEXT NOT NULL,
+    doc_number TEXT,
+    status TEXT NOT NULL,
+    amount_paid REAL NOT NULL,
+    date_last_paid TEXT,
+    balance REAL,
+    total_amt REAL,
+    due_date TEXT,
+    email_status TEXT,
+    payments_json TEXT,
+    last_refreshed TEXT NOT NULL,
+    last_error TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS invoice_payment_snapshots_engagement
+    ON invoice_payment_snapshots(engagement_id)`,
+  `CREATE INDEX IF NOT EXISTS invoice_payment_snapshots_refreshed
+    ON invoice_payment_snapshots(last_refreshed)`,
+  `CREATE TABLE IF NOT EXISTS payment_refresh_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    last_error TEXT
+  )`,
+];

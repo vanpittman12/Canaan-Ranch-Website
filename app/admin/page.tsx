@@ -5,7 +5,8 @@ import { SiteHeader } from "@/components/site-header";
 import { StatusBadge } from "@/components/status-badge";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
-import { firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { AdminOverview } from "./overview";
 import { listEngagements } from "@/lib/store";
 import { isAwaitingSellerSignature, reviewLedgerItems } from "@/lib/engagement";
 import {
@@ -23,6 +24,9 @@ export default async function AdminQueuePage({
   searchParams: Promise<{ status?: string; archived?: string }>;
 }) {
   await requireAdmin();
+  if (adminOversightEnabled()) {
+    return <AdminOverview />;
+  }
   const { status, archived } = await searchParams;
   const showHidden = archived === "1";
   const filter = (status ?? "all") as EngagementStatus | "all";

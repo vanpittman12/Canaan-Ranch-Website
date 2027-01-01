@@ -81,3 +81,11 @@ export function qboInvoiceAppUrl(invoiceId: string, environment: QboEnvironment 
       : "https://app.qbo.intuit.com";
   return `${host}/app/invoice?txnId=${encodeURIComponent(invoiceId)}`;
 }
+
+/** Admin payment links. Mock mode has no QuickBooks page to open. */
+export function qboInvoiceOpenUrl(invoiceId: string, environment: QboEnvironment = qboEnvironment()) {
+  if (environment === "mock") {
+    return null;
+  }
+  return qboInvoiceAppUrl(invoiceId, environment);
+}

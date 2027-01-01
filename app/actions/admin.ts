@@ -42,6 +42,7 @@ import {
 } from "@/lib/security-state";
 import { verifyTurnstile } from "@/lib/turnstile";
 import type { ReviewDecision } from "@/lib/types";
+import { recordAdminEvent } from "@/lib/admin/events";
 
 export type AdminActionState = {
   error?: string;
@@ -134,6 +135,12 @@ export async function reviewEngagement(
     // Persist Accept before DOCX populate + DocuSign so a Worker CPU limit or
     // DocuSign 400 does not roll status back to Pending.
     await saveEngagement(next);
+    await recordAdminEvent({
+      engagementId,
+      kind: "review",
+      summary: `Review: ${decision.replace("_", " ")}`,
+      detail: note || null,
+    });
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : "Unable to record the review.",
@@ -340,6 +347,11 @@ export async function approveReservationLetterSend(
   if (!result.sent) {
     return { error: result.error ?? "Unable to send the reservation letter." };
   }
+  await recordAdminEvent({
+    engagementId,
+    kind: "letter",
+    summary: "Reservation letter issued",
+  });
 
   revalidatePath("/admin");
   revalidatePath(`/admin/engagements/${engagementId}`);
@@ -365,6 +377,11 @@ export async function overridePerGtRate(
     ...engagement,
     intake: { ...engagement.intake, perGtRate: Math.round(rate) },
   });
+  await recordAdminEvent({
+    engagementId,
+    kind: "rate",
+    summary: `Adult rate set to ${Math.round(rate)}`,
+  });
   revalidatePath("/admin");
   revalidatePath(`/admin/engagements/${engagementId}`);
   revalidatePath(`/engagements/${engagementId}`);
@@ -389,6 +406,11 @@ export async function hideEngagementFromLedger(
   try {
     // Soft-hide only: keep the D1 payload, R2 artifacts, and DocuSign envelope.
     await saveEngagement(applyHideFromLedger(engagement));
+    await recordAdminEvent({
+      engagementId,
+      kind: "hide",
+      summary: "Hidden from the review ledger",
+    });
   } catch (error) {
     return {
       error:

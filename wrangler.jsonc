@@ -35,6 +35,7 @@
     "AGENT_PORTAL_ENABLED": "false",
     "FWC_MATCH_ENABLED": "false",
     "FIRMS_ENABLED": "false",
+    "ADMIN_OVERSIGHT_ENABLED": "false",
     "QBO_ENVIRONMENT": "production"
   },
   "services": [
@@ -80,6 +81,7 @@
         "AGENT_PORTAL_ENABLED": "true",
         "FWC_MATCH_ENABLED": "false",
         "FIRMS_ENABLED": "false",
+        "ADMIN_OVERSIGHT_ENABLED": "false",
         "QBO_ENVIRONMENT": "mock",
         "AGENT_DEV_SHOW_LINK": "true"
       },

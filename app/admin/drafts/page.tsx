@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { requireAdmin } from "@/app/actions/admin";
+import { AdminNav } from "@/components/admin-nav";
 import { EmptyState } from "@/components/empty-state";
 import { SiteHeader } from "@/components/site-header";
+import { adminOversightEnabled } from "@/lib/feature-flags";
 import {
   DRAFT_ABANDON_AFTER_MS,
   DRAFT_FIELD_LABELS,
@@ -50,11 +52,13 @@ async function loadDrafts(): Promise<{
 export default async function AdminDraftsPage() {
   await requireAdmin();
   const { now, stats, rows, loadError } = await loadDrafts();
+  const oversight = adminOversightEnabled();
 
   return (
-    <div className="min-h-screen bg-paper">
+    <div className={`min-h-screen bg-paper ${oversight ? "overflow-x-hidden" : ""}`}>
       <SiteHeader variant="admin" />
-      <main className="mx-auto w-full max-w-6xl px-5 py-10 sm:px-8">
+      <main className={`mx-auto w-full max-w-6xl ${oversight ? "px-4 py-8 sm:px-8" : "px-5 py-10 sm:px-8"}`}>
+        {oversight ? <AdminNav current="/admin/drafts" /> : null}
         <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-forest">
           Internal
         </p>
@@ -95,8 +99,9 @@ export default async function AdminDraftsPage() {
               body="Intakes that a visitor starts but does not submit will appear here."
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-sm">
+            <>
+            <div className={oversight ? "hidden md:block" : "overflow-x-auto"}>
+              <table className={`w-full text-left text-sm ${oversight ? "" : "min-w-[760px]"}`}>
                 <thead className="bg-cream text-[12px] uppercase tracking-[0.12em] text-muted">
                   <tr>
                     <th className="px-4 py-3 font-semibold">Visitor</th>
@@ -158,6 +163,22 @@ export default async function AdminDraftsPage() {
                 </tbody>
               </table>
             </div>
+            {oversight ? (
+            <ul className="divide-y divide-line md:hidden">
+              {rows.map((row) => (
+                <li key={row.id} className="px-4 py-4 text-sm">
+                  <p className="font-medium text-forest">
+                    {row.status === "completed" ? "Submitted intake" : draftDisplayName(row.fields)}
+                  </p>
+                  <p className="text-muted">{row.fields.buyerEmail ?? "—"}</p>
+                  <p className="text-muted">{describeStopPoint(row)}</p>
+                  <p className="text-muted">{formatEastern(row.lastActivityAt)}</p>
+                  <p>{draftState(row, now)}</p>
+                </li>
+              ))}
+            </ul>
+            ) : null}
+            </>
           )}
         </div>
       </main>

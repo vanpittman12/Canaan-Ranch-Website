@@ -15,6 +15,8 @@ import {
   INTAKE_DRAFT_SWEEP_PATH,
   AGENT_INVOICE_RETRY_LABEL,
   AGENT_INVOICE_RETRY_PATH,
+  ADMIN_PAYMENT_REFRESH_LABEL,
+  ADMIN_PAYMENT_REFRESH_PATH,
   cronAuthToken,
 } from "./lib/cron-auth";
 import { isPlausibleServerActionId } from "./lib/server-action-id";
@@ -23,6 +25,7 @@ type Env = {
   ADMIN_SESSION_SECRET?: string;
   APP_URL?: string;
   AGENT_PORTAL_ENABLED?: string;
+  ADMIN_OVERSIGHT_ENABLED?: string;
 } & Record<string, unknown>;
 type Ctx = { waitUntil(promise: Promise<unknown>): void; passThroughOnException(): void };
 
@@ -139,6 +142,19 @@ export default {
         secret,
       ),
     ];
+    if (env.ADMIN_OVERSIGHT_ENABLED?.trim().toLowerCase() === "true") {
+      jobs.push(
+        runCronJob(
+          "admin-payment-refresh",
+          ADMIN_PAYMENT_REFRESH_PATH,
+          ADMIN_PAYMENT_REFRESH_LABEL,
+          event,
+          env,
+          ctx,
+          secret,
+        ),
+      );
+    }
     if (env.AGENT_PORTAL_ENABLED?.trim().toLowerCase() === "true") {
       jobs.push(
         runCronJob(

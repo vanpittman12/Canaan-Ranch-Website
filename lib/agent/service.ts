@@ -2388,6 +2388,13 @@ export async function saveQboIncomeItem(itemId: string, itemName: string, store?
   await db.saveQboConnection({ ...connection, incomeItemId: itemId, incomeItemName: itemName });
 }
 
+/** Read-only QuickBooks access for payment snapshots. Uses the existing lock and token refresh. */
+export async function getQboReadAccess(store?: AgentStore, http?: QboHttp) {
+  const db = store ?? (await getAgentStore());
+  const client = http ?? defaultQboHttp();
+  return ensureAccessToken(db, client);
+}
+
 export async function lookupQboCustomer(
   customerId: string,
   store?: AgentStore,

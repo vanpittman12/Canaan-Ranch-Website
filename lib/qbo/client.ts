@@ -22,6 +22,8 @@ export type QboInvoiceLine = {
   SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
 };
 
+export type QboLinkedTxn = { TxnId: string; TxnType: string };
+
 export type QboInvoice = {
   Id: string;
   SyncToken: string;
@@ -29,12 +31,21 @@ export type QboInvoice = {
   EmailStatus?: string;
   TotalAmt?: number;
   Balance?: number;
+  DueDate?: string;
   PrivateNote?: string;
   TxnDate?: string;
   Line?: QboInvoiceLine[];
+  LinkedTxn?: QboLinkedTxn[];
   TxnTaxDetail?: { TotalTax?: number };
   CustomerRef?: { value: string; name?: string };
   MetaData?: { CreateTime?: string; LastUpdatedTime?: string };
+};
+
+export type QboPayment = {
+  Id: string;
+  TotalAmt?: number;
+  TxnDate?: string;
+  Line?: Array<{ Amount?: number; LinkedTxn?: QboLinkedTxn[] }>;
 };
 
 export class QboRequestError extends Error {
