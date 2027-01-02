@@ -49,6 +49,9 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
           <p className="text-sm">Estimated total: {formatUsd(view.estimatedTotal)}</p>
           <p className="text-sm">
             Your commission: {view.commissionPercent == null ? "not set" : `${view.commissionPercent}%`}
+            {view.payments
+              ? ` · pending ${formatUsd(view.payments.totals.pending / 100)} · owed ${formatUsd(view.payments.totals.owed / 100)} · paid ${formatUsd(view.payments.totals.paid / 100)}`
+              : ""}
           </p>
         </section>
 
@@ -136,12 +139,6 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
               ))}
             </ul>
           )}
-          {view.payments ? (
-            <p className="mt-3 text-sm text-muted">
-              Commission pending {formatUsd(view.payments.totals.pending / 100)} · owed{" "}
-              {formatUsd(view.payments.totals.owed / 100)} · paid {formatUsd(view.payments.totals.paid / 100)}
-            </p>
-          ) : null}
         </section>
       </main>
     </div>

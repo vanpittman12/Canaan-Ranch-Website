@@ -28,6 +28,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import FirmEngagementPage from "@/app/agent/engagements/[id]/page";
+import FirmEngagementsPage from "@/app/agent/engagements/page";
 import { resetAdminStoreForTests, getAdminStore } from "./admin/store";
 import {
   classifyCommission,
@@ -258,6 +261,19 @@ describe("firm commission calculation", () => {
 
     const viewA = await loadFirmEngagementView(a.user.email, a.engagement.id);
     expect(viewA.payments?.invoices[0]?.paymentStatus).toBe("paid");
+    const { AGENT_COOKIE, consumeLoginToken, requestAgentSignInLink } = await import("./agent/service");
+    const link = await requestAgentSignInLink(a.user.email, undefined, { send: false });
+    const session = await consumeLoginToken(link.token!);
+    cookieJar.set(AGENT_COOKIE, session.sessionToken);
+    const listHtml = renderToStaticMarkup(await FirmEngagementsPage());
+    expect(listHtml).toContain("Your commission: 7% · pending $0 · owed $420 · paid $0");
+    expect(listHtml).toContain("Across your engagements: pending $0 · owed $420 · paid $0");
+    expect(listHtml).not.toContain("Commission across your engagements");
+    const detailHtml = renderToStaticMarkup(
+      await FirmEngagementPage({ params: Promise.resolve({ id: a.engagement.id }) }),
+    );
+    expect(detailHtml).toContain("Your commission: 7% · pending $0 · owed $420 · paid $0");
+    expect(detailHtml).not.toContain("Commission pending");
     expect(JSON.stringify(viewA)).not.toContain(b.engagement.id);
     expect(JSON.stringify(viewA)).not.toContain("32");
     await expect(loadFirmEngagementView(a.user.email, b.engagement.id)).rejects.toThrow(/Not found/);

@@ -42,12 +42,6 @@ export default async function FirmEngagementsPage() {
             </button>
           </form>
         </div>
-        {commissionTotals ? (
-          <p className="mt-6 text-sm text-muted">
-            Commission across your engagements: pending {formatUsd(commissionTotals.pending / 100)} · owed{" "}
-            {formatUsd(commissionTotals.owed / 100)} · paid {formatUsd(commissionTotals.paid / 100)}
-          </p>
-        ) : null}
         <ul className="mt-8 space-y-4">
           {rows.map((row) => (
             <li key={row.engagementId} className="surface-card">
@@ -60,6 +54,9 @@ export default async function FirmEngagementsPage() {
               <p className="text-sm text-muted">Estimated total: {formatUsd(row.estimatedTotal)}</p>
               <p className="text-sm text-muted">
                 Your commission: {row.commissionPercent == null ? "not set" : `${row.commissionPercent}%`}
+                {row.payments
+                  ? ` · pending ${formatUsd(row.payments.totals.pending / 100)} · owed ${formatUsd(row.payments.totals.owed / 100)} · paid ${formatUsd(row.payments.totals.paid / 100)}`
+                  : ""}
               </p>
               <Link className="btn-primary mt-4" href={`/agent/engagements/${row.engagementId}`}>
                 Open engagement
@@ -67,6 +64,12 @@ export default async function FirmEngagementsPage() {
             </li>
           ))}
         </ul>
+        {commissionTotals ? (
+          <p className="mt-6 text-sm text-muted">
+            Across your engagements: pending {formatUsd(commissionTotals.pending / 100)} · owed{" "}
+            {formatUsd(commissionTotals.owed / 100)} · paid {formatUsd(commissionTotals.paid / 100)}
+          </p>
+        ) : null}
       </main>
     </div>
   );
