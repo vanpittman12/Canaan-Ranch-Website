@@ -637,6 +637,15 @@ export async function submitDelivery(input: {
       console.error("[fwc] alert refresh after delivery failed", error);
     }
   }
+  try {
+    const { recipientRecordsEnabled } = await import("../feature-flags");
+    if (recipientRecordsEnabled()) {
+      const { createTransferForDelivery } = await import("../recipient/service");
+      await createTransferForDelivery(delivery);
+    }
+  } catch (error) {
+    console.error("[recipient] transfer record after delivery failed", error);
+  }
   return (await db.getDelivery(delivery.id)) ?? delivery;
 }
 
@@ -2212,6 +2221,15 @@ export async function correctDelivery(input: {
       console.error("[fwc] alert refresh after correction failed", error);
     }
   }
+  try {
+    const { recipientRecordsEnabled } = await import("../feature-flags");
+    if (recipientRecordsEnabled()) {
+      const { refreshPermitAccruals } = await import("../recipient/service");
+      await refreshPermitAccruals(delivery.permitId);
+    }
+  } catch (error) {
+    console.error("[recipient] endowment refresh after correction failed", error);
+  }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
 
@@ -2274,6 +2292,15 @@ export async function voidDelivery(input: {
     } catch (error) {
       console.error("[fwc] alert refresh after void failed", error);
     }
+  }
+  try {
+    const { recipientRecordsEnabled } = await import("../feature-flags");
+    if (recipientRecordsEnabled()) {
+      const { refreshPermitAccruals } = await import("../recipient/service");
+      await refreshPermitAccruals(delivery.permitId);
+    }
+  } catch (error) {
+    console.error("[recipient] endowment refresh after void failed", error);
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }

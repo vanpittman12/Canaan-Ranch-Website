@@ -9,6 +9,9 @@
  * keeps the current per-agent portal unchanged until Van turns firms on.
  * ADMIN_OVERSIGHT_ENABLED opens the admin overview, payment snapshots, notes,
  * history, documents, and CSV exports.
+ * RECIPIENT_RECORDS_ENABLED opens FWC recipient-site logs, transfer records,
+ * project summaries, the habitat endowment trust, and the master export.
+ * It also needs FIRMS_ENABLED.
  */
 function flagOn(name: string) {
   return process.env[name]?.trim().toLowerCase() === "true";
@@ -32,4 +35,8 @@ export function firmsEnabled() {
 
 export function adminOversightEnabled() {
   return flagOn("ADMIN_OVERSIGHT_ENABLED");
+}
+
+export function recipientRecordsEnabled() {
+  return firmsEnabled() && flagOn("RECIPIENT_RECORDS_ENABLED");
 }

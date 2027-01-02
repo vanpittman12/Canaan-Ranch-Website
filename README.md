@@ -88,6 +88,8 @@ npm run cf:provision     # Create D1 + R2 and write the database id into wrangle
 
 Seller-side constants (not buyer intake): Canaan Ranch LLP; Attention Van Pittman; 1700 S. MacDill Ave., Suite 340, Tampa, FL 33629; Phone 813-390-1044; signatory Andrew V. Pittman, Jr., Manager; agent Applied Bionomics, LLC / Andrew Fuddy; Canaan witness (env-overridable); $6,000 per adult; $3,000 per juvenile all-in (not added to the adult rate) at delivery/acceptance; no deposits; venue Pasco County, Florida.
 
+Recipient-site records count Male, Female, and SubAdult as adults for Adults Actually Relocated. Juvenile and Unknown are not adults. The habitat endowment is Canaan Preserve’s own trust obligation and is never added to a donor invoice. If a permit has tortoise-log rows, the endowment uses those rows. If the log is empty, it uses accepted delivery counts so a tortoise is not counted twice.
+
 Adult vs juvenile is not collected at intake. The $3,000 juvenile price stays in the agreement body as the total for a juvenile, in lieu of the $6,000 adult Per GT Rate. There is no Initial Payment or deposit — reservation is the signed agreement plus tortoise count, and payment is invoiced on acceptance.
 
 ## Product flow
@@ -393,8 +395,9 @@ Both switches stay **off** in production `wrangler.jsonc` after merge:
 | `FWC_MATCH_ENABLED` | Admin FWC permit checks. Also needs `QBO_SETUP_ENABLED`. Off in production. |
 | `FIRMS_ENABLED` | Agent firms, firm logins, engagement assignment, firm letter issue, and commission setup. Also needs `QBO_SETUP_ENABLED` and `AGENT_PORTAL_ENABLED`. Off in production. A separate switch keeps the current per-agent portal unchanged until this is turned on. |
 | `ADMIN_OVERSIGHT_ENABLED` | Admin overview, payment snapshots, notes, history, documents, and accountant CSV files. Off in production. |
+| `RECIPIENT_RECORDS_ENABLED` | FWC recipient-site tortoise logs, transfer records, project summaries, habitat endowment trust, and the master workbook. Also needs `FIRMS_ENABLED`. Off in production. |
 
-With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work. With `FWC_MATCH_ENABLED` off, the FWC lookup endpoints return 404 and admin shows no FWC check panel. With `FIRMS_ENABLED` off, firm pages stay hidden and agent access stays one login per permit, as before. Apply migration `0007_agent_firms.sql` before turning firms on. With `ADMIN_OVERSIGHT_ENABLED` off, admin stays on the review ledger and the new overview, payment, export, and document routes stay closed. Apply migration `0008_admin_oversight.sql` before turning that flag on.
+With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work. With `FWC_MATCH_ENABLED` off, the FWC lookup endpoints return 404 and admin shows no FWC check panel. With `FIRMS_ENABLED` off, firm pages stay hidden and agent access stays one login per permit, as before. Apply migration `0007_agent_firms.sql` before turning firms on. With `ADMIN_OVERSIGHT_ENABLED` off, admin stays on the review ledger and the new overview, payment, export, and document routes stay closed. Apply migration `0008_admin_oversight.sql` before turning that flag on. With `RECIPIENT_RECORDS_ENABLED` off, recipient-site pages stay hidden. Apply migration `0009_recipient_records.sql` after `0008` before turning recipient records on. Each flag can be on without the other.
 
 Reserved tortoises count only after the reservation letter is issued. Remaining is the permitted site total (3,000) minus reserved, without counting delivered tortoises twice. Going over that total is informational only. Payment tracking only reads QuickBooks; it never records a payment. Credit memos are usually applied through a Payment whose lines link both the invoice and the credit memo, often with a $0 payment total. That split must be checked against a QuickBooks sandbox once Intuit keys exist.
 
