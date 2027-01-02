@@ -33,6 +33,7 @@
     "CANAAN_BUYER_WITNESS_EMAIL": "vanpittman12@yahoo.com",
     "QBO_SETUP_ENABLED": "false",
     "AGENT_PORTAL_ENABLED": "false",
+    "FWC_MATCH_ENABLED": "false",
     "QBO_ENVIRONMENT": "production"
   },
   "services": [
@@ -76,6 +77,7 @@
         "CANAAN_WITNESS_EMAIL": "vpittman@bourne-partners.com",
         "QBO_SETUP_ENABLED": "true",
         "AGENT_PORTAL_ENABLED": "true",
+        "FWC_MATCH_ENABLED": "false",
         "QBO_ENVIRONMENT": "mock",
         "AGENT_DEV_SHOW_LINK": "true"
       },

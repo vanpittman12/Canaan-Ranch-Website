@@ -18,5 +18,10 @@ export async function POST(request: Request) {
   }
   const summary = await pollOpenEnvelopes();
   console.log("[docusign-poll]", JSON.stringify(summary));
+  const { fwcMatchEnabled } = await import("@/lib/feature-flags");
+  if (fwcMatchEnabled()) {
+    const { maybeAlertLookupHealth } = await import("@/lib/fwc/service");
+    await maybeAlertLookupHealth();
+  }
   return Response.json(summary);
 }

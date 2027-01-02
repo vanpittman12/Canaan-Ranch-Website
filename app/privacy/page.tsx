@@ -3,7 +3,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { LegalPage } from "@/components/legal-page";
 import { brand } from "@/lib/brand";
-import { agentPortalEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, fwcMatchEnabled } from "@/lib/feature-flags";
 import { PRIVACY_DESCRIPTION, pageShareMetadata } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +16,7 @@ export const metadata: Metadata = {
 export default async function PrivacyPage() {
   await connection();
   const portalOn = agentPortalEnabled();
+  const fwcOn = fwcMatchEnabled();
   return (
     <LegalPage title="Privacy">
       <p>
@@ -47,6 +48,9 @@ export default async function PrivacyPage() {
             email the invoice to the buyer from this site.
           </p>
         </>
+      ) : null}
+      {fwcOn ? (
+        <p>We check permit numbers against FWC permit records.</p>
       ) : null}
       <p>
         Questions:{" "}

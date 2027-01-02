@@ -3,7 +3,7 @@ import { assertDeliveryDate, engagementExpiration } from "./dates";
 import { distinctCustomerDisplayName, escapeQboQueryValue, sanitizeCustomerDisplayName } from "../qbo/customer-name";
 import { getEngagement } from "../store";
 import type { Engagement } from "../types";
-import { agentPortalEnabled, qboSetupEnabled } from "../feature-flags";
+import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "../feature-flags";
 import {
   AGENT_LINK_GENERIC_MESSAGE,
   notifyAgentSignInLink,
@@ -195,7 +195,12 @@ export function engagementAcceptsDeliveries(engagement: Engagement) {
   return engagement.status === "executed" && !engagement.archivedAt;
 }
 
-export async function addAgent(input: { name: string; email: string; store?: AgentStore }) {
+export async function addAgent(input: {
+  name: string;
+  email: string;
+  fwcAgentGta?: string | null;
+  store?: AgentStore;
+}) {
   if (!qboSetupEnabled()) {
     throw new AgentError("Permit setup is switched off.");
   }
@@ -216,6 +221,7 @@ export async function addAgent(input: { name: string; email: string; store?: Age
     invitedAt: null,
     deactivatedAt: null,
     createdAt: new Date().toISOString(),
+    fwcAgentGta: fwcMatchEnabled() ? input.fwcAgentGta?.trim() || null : null,
   };
   await db.saveAgent(agent);
   return agent;
@@ -225,6 +231,7 @@ export async function updateAgent(input: {
   agentId: string;
   name: string;
   email: string;
+  fwcAgentGta?: string | null;
   store?: AgentStore;
 }) {
   if (!qboSetupEnabled()) {
@@ -249,8 +256,25 @@ export async function updateAgent(input: {
     await db.revokeSessionsForEmail(agent.email, now);
     await db.expireLoginTokensForEmail(agent.email, now);
   }
-  const next = { ...agent, name, email };
+  const next = {
+    ...agent,
+    name,
+    email,
+    fwcAgentGta: !fwcMatchEnabled()
+      ? (agent.fwcAgentGta ?? null)
+      : input.fwcAgentGta === undefined
+        ? (agent.fwcAgentGta ?? null)
+        : input.fwcAgentGta?.trim() || null,
+  };
   await db.saveAgent(next);
+  if (fwcMatchEnabled()) {
+    const { refreshFwcAlertsForPermit } = await import("../fwc/service");
+    for (const permit of await db.listAllPermits()) {
+      if (permit.agentId === next.id) {
+        await refreshFwcAlertsForPermit(permit.id, { agentStore: db });
+      }
+    }
+  }
   return next;
 }
 
@@ -348,6 +372,10 @@ export async function addPermit(input: {
     createdAt: new Date().toISOString(),
   };
   await db.upsertPermit(permit);
+  if (fwcMatchEnabled()) {
+    const { notePermitAdded } = await import("../fwc/service");
+    await notePermitAdded(permit.id);
+  }
   return permit;
 }
 
@@ -370,6 +398,10 @@ export async function assignPermit(permitId: string, agentId: string | null, sto
     agentName: agent?.name ?? "",
     agentEmail: agent?.email ?? "",
   });
+  if (fwcMatchEnabled()) {
+    const { refreshFwcAlertsForPermit } = await import("../fwc/service");
+    await refreshFwcAlertsForPermit(permitId, { agentStore: db });
+  }
 }
 
 export async function invitePermit(permitId: string, store?: AgentStore) {
@@ -531,6 +563,14 @@ export async function submitDelivery(input: {
     afterJson: JSON.stringify({ adults, juveniles, deliveryDate: input.deliveryDate }),
   });
   await createInvoiceForDelivery(delivery.id, { store: db, http: input.http, notify: true });
+  if (fwcMatchEnabled()) {
+    try {
+      const { refreshFwcAlertsForPermit } = await import("../fwc/service");
+      await refreshFwcAlertsForPermit(permit.id, { agentStore: db });
+    } catch (error) {
+      console.error("[fwc] alert refresh after delivery failed", error);
+    }
+  }
   return (await db.getDelivery(delivery.id)) ?? delivery;
 }
 
@@ -2098,6 +2138,14 @@ export async function correctDelivery(input: {
       }
     }
   }
+  if (fwcMatchEnabled()) {
+    try {
+      const { refreshFwcAlertsForPermit } = await import("../fwc/service");
+      await refreshFwcAlertsForPermit(delivery.permitId, { agentStore: db });
+    } catch (error) {
+      console.error("[fwc] alert refresh after correction failed", error);
+    }
+  }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
 
@@ -2152,6 +2200,14 @@ export async function voidDelivery(input: {
     }
   } else {
     await settleInvoice(delivery.id, { store: db, http: input.http, notify: false });
+  }
+  if (fwcMatchEnabled()) {
+    try {
+      const { refreshFwcAlertsForPermit } = await import("../fwc/service");
+      await refreshFwcAlertsForPermit(delivery.permitId, { agentStore: db });
+    } catch (error) {
+      console.error("[fwc] alert refresh after void failed", error);
+    }
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }

@@ -390,8 +390,11 @@ Both switches stay **off** in production `wrangler.jsonc` after merge:
 | --- | --- |
 | `QBO_SETUP_ENABLED` | Admin QuickBooks connect/status/disconnect, income item, and permit setup |
 | `AGENT_PORTAL_ENABLED` | Agent portal, invites, delivery submission, invoice creation, and the invoice-retry cron |
+| `FWC_MATCH_ENABLED` | Admin FWC permit checks. Also needs `QBO_SETUP_ENABLED`. Off in production. |
 
-With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work.
+With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work. With `FWC_MATCH_ENABLED` off, the FWC lookup endpoints return 404 and admin shows no FWC check panel.
+
+FWC lookup secret (never commit the value): `FWC_SYNC_TOKEN`. The lookup computer sends it as `Authorization: Bearer …` to `GET /api/fwc/permits` and `POST /api/fwc/results`. Apply migration `0006_fwc_match.sql` before turning the flag on.
 
 Secrets (never commit values): `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET`, `QBO_TOKEN_ENCRYPTION_KEY`. Config: `QBO_ENVIRONMENT` (`mock` \| `sandbox` \| `production`), `QBO_REDIRECT_URI`.
 

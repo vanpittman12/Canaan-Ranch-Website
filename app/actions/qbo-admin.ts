@@ -64,6 +64,7 @@ export async function addAdminAgent(_prev: AdminPortalState, formData: FormData)
     await addAgent({
       name: String(formData.get("name") ?? ""),
       email: String(formData.get("email") ?? ""),
+      fwcAgentGta: String(formData.get("fwcAgentGta") ?? ""),
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to add the agent." };
@@ -84,6 +85,7 @@ export async function updateAdminAgent(
       agentId,
       name: String(formData.get("name") ?? ""),
       email: String(formData.get("email") ?? ""),
+      fwcAgentGta: formData.has("fwcAgentGta") ? String(formData.get("fwcAgentGta") ?? "") : undefined,
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Unable to save the agent." };

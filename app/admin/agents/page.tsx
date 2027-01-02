@@ -13,7 +13,7 @@ import { AdminPortalForm } from "@/components/admin-portal-form";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { getAgentStore } from "@/lib/agent/store";
-import { agentPortalEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { getEngagement } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +30,7 @@ export default async function AdminAgentsPage() {
   const store = await getAgentStore();
   const [agents, permits] = await Promise.all([store.listAgents(), store.listAllPermits()]);
   const portalOn = agentPortalEnabled();
+  const fwcOn = fwcMatchEnabled();
   const needsReassign = [];
   for (const permit of permits) {
     const agent = permit.agentId ? agents.find((row) => row.id === permit.agentId) : null;
@@ -61,6 +62,12 @@ export default async function AdminAgentsPage() {
             <span className="type-label">Agent email</span>
             <input id="agentEmail" className="field-control" type="email" name="email" required />
           </label>
+          {fwcOn ? (
+            <label className="block" htmlFor="agentGta">
+              <span className="type-label">FWC agent number (optional)</span>
+              <input id="agentGta" className="field-control" name="fwcAgentGta" placeholder="GTA-99-90001A" />
+            </label>
+          ) : null}
           <button className="btn-secondary" type="submit">
             Add agent
           </button>
@@ -94,10 +101,19 @@ export default async function AdminAgentsPage() {
               <p className="font-medium text-ink">
                 {agent.name} · {agent.email} · {agent.status}
                 {agent.invitedAt ? ` · invited ${formatEastern(agent.invitedAt)}` : ""}
+                {fwcOn && agent.fwcAgentGta ? ` · ${agent.fwcAgentGta}` : ""}
               </p>
               <AdminPortalForm action={updateAdminAgent.bind(null, agent.id)} className="space-y-2">
                 <input className="field-control" name="name" defaultValue={agent.name} required />
                 <input className="field-control" type="email" name="email" defaultValue={agent.email} required />
+                {fwcOn ? (
+                  <input
+                    className="field-control"
+                    name="fwcAgentGta"
+                    defaultValue={agent.fwcAgentGta ?? ""}
+                    placeholder="GTA-99-90001A"
+                  />
+                ) : null}
                 <button className="btn-secondary" type="submit">
                   Save agent
                 </button>

@@ -44,6 +44,8 @@ interface CloudflareEnv {
   NOTIFY_NEW_ENGAGEMENT_TO?: string;
   QBO_SETUP_ENABLED?: string;
   AGENT_PORTAL_ENABLED?: string;
+  FWC_MATCH_ENABLED?: string;
+  FWC_SYNC_TOKEN?: string;
   QBO_ENVIRONMENT?: string;
   QBO_CLIENT_ID?: string;
   QBO_CLIENT_SECRET?: string;

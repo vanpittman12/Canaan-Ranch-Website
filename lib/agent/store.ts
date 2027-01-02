@@ -169,6 +169,10 @@ async function loadMemoryFromDisk() {
   try {
     const raw = await readFile(dataPath(), "utf8");
     memory = { ...emptyMemory(), ...(JSON.parse(raw) as MemoryData) };
+    memory.agents = memory.agents.map((row) => ({
+      ...row,
+      fwcAgentGta: row.fwcAgentGta ?? null,
+    }));
     memory.deliveries = memory.deliveries.map((row) => ({
       ...row,
       invoiceDesired: row.invoiceDesired ?? (row.status === "voided" ? "none" : row.invoiceStatus === "created" ? "none" : "create"),
@@ -205,15 +209,15 @@ function defaultSettings(engagementId: string): DeliverySettings {
 export function createMemoryAgentStore(): AgentStore {
   return {
     async listAgents() {
-      return memory.agents.map((row) => ({ ...row }));
+      return memory.agents.map((row) => ({ ...row, fwcAgentGta: row.fwcAgentGta ?? null }));
     },
     async getAgent(id) {
       const row = memory.agents.find((item) => item.id === id);
-      return row ? { ...row } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
     },
     async getAgentByEmail(email) {
       const row = memory.agents.find((item) => item.email === email);
-      return row ? { ...row } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
     },
     async saveAgent(agent) {
       await withMemoryLock(async () => {
@@ -718,7 +722,20 @@ function agentFromDb(row: Record<string, unknown>): AgentRecord {
     invitedAt: row.invited_at ? String(row.invited_at) : null,
     deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : null,
     createdAt: String(row.created_at),
+    fwcAgentGta: row.fwc_agent_gta ? String(row.fwc_agent_gta) : null,
   };
+}
+
+async function gtaForAgent(db: D1Binding, agentId: string) {
+  const row = await db.prepare(`SELECT fwc_agent_gta FROM agent_fwc_numbers WHERE agent_id = ?`).bind(agentId).first();
+  return row?.fwc_agent_gta ? String(row.fwc_agent_gta) : null;
+}
+
+async function withGta(db: D1Binding, agent: AgentRecord | null) {
+  if (!agent) {
+    return null;
+  }
+  return { ...agent, fwcAgentGta: await gtaForAgent(db, agent.id) };
 }
 
 function permitFromDb(row: Record<string, unknown>): PermitRecord {
@@ -812,6 +829,14 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         // Column already exists on databases created from the current schema.
       }
     }
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS agent_fwc_numbers (
+          agent_id TEXT PRIMARY KEY,
+          fwc_agent_gta TEXT
+        )`,
+      )
+      .run();
     d1SchemaReady.add(db);
   };
 
@@ -819,17 +844,21 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
     async listAgents() {
       await ensure();
       const { results } = await db.prepare(`SELECT * FROM agents ORDER BY name`).all();
-      return results.map(agentFromDb);
+      const agents = [];
+      for (const row of results) {
+        agents.push((await withGta(db, agentFromDb(row)))!);
+      }
+      return agents;
     },
     async getAgent(id) {
       await ensure();
       const row = await db.prepare(`SELECT * FROM agents WHERE id = ?`).bind(id).first();
-      return row ? agentFromDb(row) : null;
+      return withGta(db, row ? agentFromDb(row) : null);
     },
     async getAgentByEmail(email) {
       await ensure();
       const row = await db.prepare(`SELECT * FROM agents WHERE email_normalized = ?`).bind(email).first();
-      return row ? agentFromDb(row) : null;
+      return withGta(db, row ? agentFromDb(row) : null);
     },
     async saveAgent(agent) {
       await ensure();
@@ -850,6 +879,13 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             agent.deactivatedAt,
             agent.createdAt,
           )
+          .run();
+        await db
+          .prepare(
+            `INSERT INTO agent_fwc_numbers (agent_id, fwc_agent_gta) VALUES (?, ?)
+             ON CONFLICT(agent_id) DO UPDATE SET fwc_agent_gta=excluded.fwc_agent_gta`,
+          )
+          .bind(agent.id, agent.fwcAgentGta)
           .run();
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
