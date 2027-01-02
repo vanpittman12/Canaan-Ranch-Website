@@ -27,6 +27,13 @@ export type MockPayment = {
   Line: Array<{ Amount: number; LinkedTxn: Array<{ TxnId: string; TxnType: string }> }>;
 };
 
+export type MockCreditMemo = {
+  Id: string;
+  TotalAmt: number;
+  TxnDate: string;
+  Line: Array<{ Amount: number; LinkedTxn: Array<{ TxnId: string; TxnType: string }> }>;
+};
+
 export type MockCustomer = {
   Id: string;
   DisplayName: string;
@@ -44,6 +51,7 @@ export type QboMockState = {
   items: MockItem[];
   invoices: MockInvoice[];
   payments: MockPayment[];
+  creditMemos: MockCreditMemo[];
   requests: Map<string, RequestRecord>;
   failNextPaymentRead: boolean;
   writes: string[];
@@ -67,6 +75,7 @@ export function createQboMockState(): QboMockState {
     ],
     invoices: [],
     payments: [],
+    creditMemos: [],
     requests: new Map(),
     failNextPaymentRead: false,
     writes: [],
@@ -305,6 +314,11 @@ function handleQuery(query: string, state: QboMockState) {
   if (/FROM Item/i.test(q)) {
     return json(200, { QueryResponse: { Item: state.items } });
   }
+  if (/FROM CreditMemo/i.test(q)) {
+    const ids = [...q.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    const rows = ids.length > 0 ? state.creditMemos.filter((row) => ids.includes(row.Id)) : state.creditMemos;
+    return json(200, { QueryResponse: { CreditMemo: rows } });
+  }
   if (/FROM Payment/i.test(q)) {
     if (state.failNextPaymentRead) {
       state.failNextPaymentRead = false;
@@ -396,6 +410,29 @@ export function recordMockPayment(
   invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
   invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
   return payment;
+}
+
+export function recordMockCredit(
+  invoiceId: string,
+  amount: number,
+  txnDate: string,
+  state: QboMockState = shared,
+) {
+  const invoice = state.invoices.find((row) => row.Id === invoiceId);
+  if (!invoice) {
+    throw new Error("Mock invoice not found.");
+  }
+  const credit: MockCreditMemo = {
+    Id: String(state.nextId++),
+    TotalAmt: amount,
+    TxnDate: txnDate,
+    Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
+  };
+  state.creditMemos.push(credit);
+  invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: credit.Id, TxnType: "CreditMemo" }];
+  invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
+  invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
+  return credit;
 }
 
 export function qboMockFetch(state: QboMockState = shared): typeof fetch {

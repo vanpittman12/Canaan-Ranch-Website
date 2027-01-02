@@ -112,9 +112,7 @@ export async function exportInvoicesCsv(from: string | null, to: string | null) 
 }
 
 export async function exportCommissionsCsv(from: string | null, to: string | null) {
-  const rows = (await loadCommissionRows()).filter((row) => inDateRange(row.reference, from, to) || true);
-  void from;
-  void to;
+  const rows = (await loadCommissionRows()).filter((row) => inDateRange(row.deliveryDate, from, to));
   return toCsv(
     ["Firm", "Reference", "Invoice", "State", "Rate", "Pre-tax", "Commission", "Payment status", "Amount paid"],
     rows.map((row) => [

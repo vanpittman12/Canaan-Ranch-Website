@@ -3,8 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { logoutAgent, requireAgent } from "@/app/actions/agent";
 import { SiteHeader } from "@/components/site-header";
-import { listFirmEngagementViews } from "@/lib/agent/firms";
-import { firmsEnabled } from "@/lib/feature-flags";
+import { firmCommissionTotalsForUser, listFirmEngagementViews } from "@/lib/agent/firms";
+import { adminOversightEnabled, firmsEnabled } from "@/lib/feature-flags";
 import { formatUsd } from "@/lib/money";
 import { STATUS_LABELS } from "@/lib/types";
 
@@ -20,6 +20,7 @@ export default async function FirmEngagementsPage() {
   }
   const session = await requireAgent();
   const rows = await listFirmEngagementViews(session.email);
+  const commissionTotals = adminOversightEnabled() ? await firmCommissionTotalsForUser(session.email) : null;
 
   return (
     <div className="min-h-screen bg-paper">
@@ -41,6 +42,12 @@ export default async function FirmEngagementsPage() {
             </button>
           </form>
         </div>
+        {commissionTotals ? (
+          <p className="mt-6 text-sm text-muted">
+            Commission across your engagements: pending {formatUsd(commissionTotals.pending / 100)} · owed{" "}
+            {formatUsd(commissionTotals.owed / 100)} · paid {formatUsd(commissionTotals.paid / 100)}
+          </p>
+        ) : null}
         <ul className="mt-8 space-y-4">
           {rows.map((row) => (
             <li key={row.engagementId} className="surface-card">

@@ -20,6 +20,7 @@ export type QboInvoiceLine = {
   DetailType?: string;
   Description?: string;
   SalesItemLineDetail?: { Qty?: number; UnitPrice?: number };
+  SubTotalLineDetail?: Record<string, unknown>;
 };
 
 export type QboLinkedTxn = { TxnId: string; TxnType: string };
@@ -42,6 +43,13 @@ export type QboInvoice = {
 };
 
 export type QboPayment = {
+  Id: string;
+  TotalAmt?: number;
+  TxnDate?: string;
+  Line?: Array<{ Amount?: number; LinkedTxn?: QboLinkedTxn[] }>;
+};
+
+export type QboCreditMemo = {
   Id: string;
   TotalAmt?: number;
   TxnDate?: string;

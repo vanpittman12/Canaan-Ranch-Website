@@ -135,6 +135,8 @@ function snapshotStub(overrides: Partial<PaymentSnapshot> & Pick<PaymentSnapshot
     totalAmt: 6000,
     totalTax: 0,
     pretaxAmt: 6000,
+    creditedAmt: 0,
+    pretaxNeedsCheck: false,
     dueDate: "2026-03-01",
     emailStatus: "NotSet",
     payments: [],
@@ -298,5 +300,94 @@ describe("firm commission calculation", () => {
     });
     const rows = await loadCommissionRows({ firmId: deal.firm.id });
     expect(rows[0]?.state).toBe("reversed");
+  });
+
+  it("cancels commission on a full credit and keeps a partial credit pending on the remainder", async () => {
+    const unpaid = deliveryStub({ id: "d1", engagementId: "e1" });
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: unpaid,
+        snapshot: snapshotStub({
+          deliveryId: "d1",
+          engagementId: "e1",
+          status: "unpaid",
+          balance: 0,
+          amountPaid: 0,
+          creditedAmt: 6000,
+        }),
+        paidOut: false,
+      }),
+    ).toBe("cancelled");
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: unpaid,
+        snapshot: snapshotStub({
+          deliveryId: "d1",
+          engagementId: "e1",
+          status: "partial",
+          balance: 3000,
+          amountPaid: 0,
+          creditedAmt: 3000,
+        }),
+        paidOut: false,
+      }),
+    ).toBe("pending");
+
+    const deal = await seedFirmDeal("Credit Firm", "credit@firm.example");
+    await setEngagementCommissionOverride({ engagementId: deal.engagement.id, commissionPercent: "10" });
+    const store = await getAgentStore();
+    await store.insertDelivery(deliveryStub({ id: "del-partial", engagementId: deal.engagement.id, invoiceId: "51" }));
+    await (await getAdminStore()).saveSnapshot(
+      snapshotStub({
+        deliveryId: "del-partial",
+        engagementId: deal.engagement.id,
+        qboInvoiceId: "51",
+        status: "partial",
+        balance: 0,
+        amountPaid: 3000,
+        creditedAmt: 3000,
+      }),
+    );
+    const rows = await loadCommissionRows({ firmId: deal.firm.id });
+    expect(rows[0]?.commissionableAmt).toBe(3000);
+    expect(rows[0]?.commissionCents).toBe(30000);
+    expect(rows[0]?.state).toBe("owed");
+  });
+
+  it("rejects a second payout and another firm's invoice", async () => {
+    const a = await seedFirmDeal("Alpha Firm", "alpha-pay@firm.example");
+    const b = await seedFirmDeal("Beta Firm", "beta-pay@firm.example");
+    const store = await getAgentStore();
+    await store.insertDelivery(deliveryStub({ id: "del-a", engagementId: a.engagement.id, invoiceId: "61", invoiceDocNumber: "9001" }));
+    await store.insertDelivery(deliveryStub({ id: "del-b", engagementId: b.engagement.id, invoiceId: "62", invoiceDocNumber: "9001" }));
+    await (await getAdminStore()).saveSnapshot(
+      snapshotStub({ deliveryId: "del-a", engagementId: a.engagement.id, qboInvoiceId: "61", status: "paid", balance: 0, amountPaid: 6000 }),
+    );
+    await recordCommissionPayout({
+      firmId: a.firm.id,
+      amount: "420",
+      paidDate: "2026-03-02",
+      invoiceIds: "61",
+    });
+    await expect(
+      recordCommissionPayout({
+        firmId: a.firm.id,
+        amount: "420",
+        paidDate: "2026-03-03",
+        invoiceIds: "61",
+      }),
+    ).rejects.toThrow(/already covered/);
+    await expect(
+      recordCommissionPayout({
+        firmId: a.firm.id,
+        amount: "420",
+        paidDate: "2026-03-03",
+        invoiceIds: "62",
+      }),
+    ).rejects.toThrow(/currently assigned/);
+    const rows = await loadCommissionRows({ firmId: b.firm.id });
+    expect(rows[0]?.state).not.toBe("paid");
   });
 });

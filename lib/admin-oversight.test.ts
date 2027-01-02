@@ -38,16 +38,24 @@ import { CRON_AUTH_HEADER, ADMIN_PAYMENT_REFRESH_LABEL, cronAuthToken } from "./
 import { capacityTotals, siteCapacityTotal } from "./admin/capacity";
 import { getFirmStore, resetFirmStoreForTests } from "./agent/firm-store";
 import { csvCell, toCsv } from "./admin/csv";
-import { exportEngagementsCsv, exportInvoicesCsv } from "./admin/exports";
+import { exportCommissionsCsv, exportEngagementsCsv, exportInvoicesCsv } from "./admin/exports";
 import { loadEngagementHistory } from "./admin/history";
-import { classifyPaymentStatus, paymentTotals, refreshPaymentSnapshots } from "./admin/payments";
+import {
+  classifyPaymentStatus,
+  paymentLinesFromInvoice,
+  paymentTotals,
+  pretaxFromInvoice,
+  refreshPaymentSnapshots,
+} from "./admin/payments";
+import { commissionCents } from "./admin/commission";
+import { addFirm, addFirmUser, assignEngagementFirm, firmCommissionTotalsForUser } from "./agent/firms";
 import { filterEngagements, parseEngagementFilters } from "./admin/search";
 import { createD1AdminStore, getAdminStore, resetAdminStoreForTests } from "./admin/store";
 import { ADMIN_OVERSIGHT_SCHEMA } from "./admin/schema";
 import { resetAgentStoreForTests, getAgentStore } from "./agent/store";
 import type { DeliveryRecord } from "./agent/types";
 import { encryptSecret } from "./qbo/crypto";
-import { getQboMockState, recordMockPayment, resetQboMockState } from "./qbo/mock";
+import { getQboMockState, recordMockCredit, recordMockPayment, resetQboMockState } from "./qbo/mock";
 import { resetStoreCache } from "./storage/resolve";
 import { createEngagementRecord, saveEngagement } from "./store";
 import { emptyReservationLetter, type IntakeFields } from "./types";
@@ -104,7 +112,7 @@ async function seedEngagement(overrides: Record<string, unknown> = {}) {
   if (next.reservationLetter.status === "sent" && next.reservationLetter.sentAt) {
     const firms = await getFirmStore();
     const owner = crypto.randomUUID();
-    await firms.claimLetterIssue(next.id, owner, Date.now(), 60_000);
+    await firms.claimLetterIssue(next.id, owner, Date.now());
     await firms.completeLetterIssue(next.id, owner, {
       issuedAt: next.reservationLetter.sentAt,
       issuedByKind: "admin",
@@ -296,6 +304,23 @@ describe("admin oversight capacity", () => {
     expect(totals.overCapacity).toBe(false);
   });
 
+  it("counts over-delivery on a reserved engagement", async () => {
+    const issued = await seedEngagement({ intake: { ...intake, tortoiseCount: 2 } });
+    const totals = capacityTotals({
+      engagements: [issued],
+      deliveries: [
+        {
+          engagementId: issued.id,
+          adults: 3,
+          juveniles: 0,
+          status: "submitted",
+        } as never,
+      ],
+      issuedIds: [issued.id],
+    });
+    expect(totals.remaining).toBe(2997);
+  });
+
   it("marks over capacity as informational when remaining goes below zero", async () => {
     const issued = await seedEngagement({ intake: { ...intake, tortoiseCount: 3001 } });
     const totals = capacityTotals({ engagements: [issued], deliveries: [], issuedIds: [issued.id] });
@@ -390,6 +415,74 @@ describe("admin oversight payments", () => {
   it("classifies unpaid and voided invoices", () => {
     expect(classifyPaymentStatus({ voided: false, totalAmt: 100, balance: 100, dueDate: "2099-01-01" })).toBe("unpaid");
     expect(classifyPaymentStatus({ voided: true, totalAmt: 0, balance: 0, dueDate: null })).toBe("voided");
+    expect(
+      classifyPaymentStatus({
+        voided: false,
+        totalAmt: 6000,
+        balance: 0,
+        dueDate: "2099-01-01",
+        amountPaid: 0,
+        pretaxAmt: 6000,
+      }),
+    ).toBe("unpaid");
+  });
+
+  it("uses only this invoice's payment line and ignores a $0 split line", () => {
+    const invoice = { Id: "1", SyncToken: "0", LinkedTxn: [{ TxnId: "p1", TxnType: "Payment" }] };
+    const lines = paymentLinesFromInvoice(invoice, [
+      {
+        Id: "p1",
+        TotalAmt: 6000,
+        TxnDate: "2026-03-10",
+        Line: [
+          { Amount: 0, LinkedTxn: [{ TxnId: "1", TxnType: "Invoice" }] },
+          { Amount: 2500, LinkedTxn: [{ TxnId: "2", TxnType: "Invoice" }] },
+        ],
+      },
+    ]);
+    expect(lines).toEqual([]);
+  });
+
+  it("treats a full credit memo as credited rather than paid", async () => {
+    const seeded = await seedInvoice({ amount: 6000 });
+    recordMockCredit(seeded.invoice!.Id, 6000, "2026-03-11");
+    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-20T16:00:00.000Z") });
+    const snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
+    expect(snapshot?.amountPaid).toBe(0);
+    expect(snapshot?.creditedAmt).toBe(6000);
+    expect(snapshot?.status).not.toBe("paid");
+    expect(snapshot?.balance).toBe(0);
+  });
+
+  it("keeps a partial credit unpaid until the rest is paid", async () => {
+    const seeded = await seedInvoice({ amount: 6000 });
+    recordMockCredit(seeded.invoice!.Id, 2000, "2026-03-11");
+    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-20T16:00:00.000Z") });
+    let snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
+    expect(snapshot?.creditedAmt).toBe(2000);
+    expect(snapshot?.amountPaid).toBe(0);
+    expect(snapshot?.status).not.toBe("paid");
+    recordMockPayment(seeded.invoice!.Id, 4000, "2026-03-12");
+    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-21T16:00:00.000Z") });
+    snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
+    expect(snapshot?.amountPaid).toBe(4000);
+    expect(snapshot?.creditedAmt).toBe(2000);
+    expect(snapshot?.balance).toBe(0);
+  });
+
+  it("computes pre-tax from line amounts when TotalTax is missing", () => {
+    const pretax = pretaxFromInvoice({
+      Id: "9",
+      SyncToken: "0",
+      TotalAmt: 6420,
+      Line: [{ Amount: 6000, DetailType: "SalesItemLineDetail", SalesItemLineDetail: { Qty: 1, UnitPrice: 6000 } }],
+    });
+    expect(pretax.pretaxAmt).toBe(6000);
+    expect(pretax.needsCheck).toBe(false);
+    expect(commissionCents(pretax.pretaxAmt!, 10)).toBe(60000);
+    const fallback = pretaxFromInvoice({ Id: "10", SyncToken: "0", TotalAmt: 6420, Line: [] });
+    expect(fallback.pretaxAmt).toBe(6420);
+    expect(fallback.needsCheck).toBe(true);
   });
 });
 
@@ -438,6 +531,9 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     expect(csvCell("+2")).toBe("'+2");
     expect(csvCell("-3")).toBe("'-3");
     expect(csvCell("@cmd")).toBe("'@cmd");
+    expect(csvCell(" =1+1")).toBe("' =1+1");
+    expect(csvCell("\tcmd")).toBe("'\tcmd");
+    expect(csvCell("\rcmd")).toBe("\"'\rcmd\"");
     const csv = toCsv(["Name"], [["=SUM(A1)"]]);
     expect(csv.startsWith("Name")).toBe(true);
     expect(csv).toContain("'=SUM(A1)");
@@ -449,6 +545,66 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     const ranged = await exportEngagementsCsv("2026-05-01", "2026-06-30");
     expect(ranged).toContain("Later Buyer LLC");
     expect(ranged).not.toContain("Sample Buyer LLC");
+  });
+
+  it("filters the commission CSV by delivery date and totals firm commission across engagements", async () => {
+    process.env.FIRMS_ENABLED = "true";
+    const early = await seedEngagement();
+    const late = await seedEngagement({ intake: { ...intake, buyerLegalName: "Later Buyer LLC" } });
+    const firm = await addFirm({ name: "Portal Firm" });
+    const user = await addFirmUser({ firmId: firm.id, name: "Pat", email: "portal@firm.example" });
+    await assignEngagementFirm({ engagementId: early.id, firmId: firm.id });
+    await assignEngagementFirm({ engagementId: late.id, firmId: firm.id });
+    const store = await getAgentStore();
+    await store.insertDelivery(deliveryStub({ id: "del-early", engagementId: early.id, invoiceId: "71", deliveryDate: "2026-02-02" }));
+    await store.insertDelivery(deliveryStub({ id: "del-late", engagementId: late.id, invoiceId: "72", deliveryDate: "2026-06-02" }));
+    const admin = await getAdminStore();
+    await admin.saveSnapshot({
+      deliveryId: "del-early",
+      engagementId: early.id,
+      qboInvoiceId: "71",
+      docNumber: "1001",
+      status: "paid",
+      amountPaid: 6000,
+      dateLastPaid: "2026-02-10",
+      balance: 0,
+      totalAmt: 6000,
+      totalTax: 0,
+      pretaxAmt: 6000,
+      creditedAmt: 0,
+      pretaxNeedsCheck: false,
+      dueDate: "2026-03-01",
+      emailStatus: "NotSet",
+      payments: [{ amount: 6000, date: "2026-02-10" }],
+      lastRefreshed: "2026-03-01T15:00:00.000Z",
+      lastError: null,
+    });
+    await admin.saveSnapshot({
+      deliveryId: "del-late",
+      engagementId: late.id,
+      qboInvoiceId: "72",
+      docNumber: "1002",
+      status: "unpaid",
+      amountPaid: 0,
+      dateLastPaid: null,
+      balance: 6000,
+      totalAmt: 6000,
+      totalTax: 0,
+      pretaxAmt: 6000,
+      creditedAmt: 0,
+      pretaxNeedsCheck: false,
+      dueDate: "2026-07-01",
+      emailStatus: "NotSet",
+      payments: [],
+      lastRefreshed: "2026-03-01T15:00:00.000Z",
+      lastError: null,
+    });
+    const ranged = await exportCommissionsCsv("2026-05-01", "2026-06-30");
+    expect(ranged).toContain(late.reference);
+    expect(ranged).not.toContain(early.reference);
+    const totals = await firmCommissionTotalsForUser(user.email);
+    expect(totals?.owed).toBe(42000);
+    expect(totals?.pending).toBe(42000);
   });
 
   it("searches and filters engagements on the server", async () => {

@@ -30,6 +30,8 @@ export const ADMIN_OVERSIGHT_SCHEMA = [
     total_amt REAL,
     total_tax REAL,
     pretax_amt REAL,
+    credited_amt REAL,
+    pretax_needs_check INTEGER NOT NULL DEFAULT 0,
     due_date TEXT,
     email_status TEXT,
     payments_json TEXT,
@@ -46,4 +48,11 @@ export const ADMIN_OVERSIGHT_SCHEMA = [
     last_success_at TEXT,
     last_error TEXT
   )`,
+  `CREATE TABLE IF NOT EXISTS firm_commission_payout_invoices (
+    payout_id TEXT NOT NULL,
+    invoice_id TEXT NOT NULL,
+    PRIMARY KEY (payout_id, invoice_id)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS firm_commission_payout_invoices_invoice
+    ON firm_commission_payout_invoices(invoice_id)`,
 ];

@@ -26,7 +26,7 @@ export default async function AdminCommissionsPage() {
         <h1 className="type-h1 mt-2 text-forest">Firm commissions</h1>
         <p className="mt-2 text-sm text-muted">
           Commission is the firm rate, or the engagement override, times the invoice pre-tax total.
-          Pre-tax means QuickBooks TotalAmt minus TotalTax when tax is present; otherwise TotalAmt.
+          Pre-tax is TotalAmt minus TotalTax when tax is present. If TotalTax is missing, pre-tax comes from the invoice line amounts. A credit memo reduces the commissionable amount and is not treated as a payment.
         </p>
         <AdminNav current="/admin/commissions" />
         {firms.map((firm) => {
@@ -52,6 +52,11 @@ export default async function AdminCommissionsPage() {
                       {row.commissionCents != null ? ` · ${formatUsdAmount(row.commissionCents / 100)}` : ""}
                       {row.ratePercent != null ? ` · ${row.ratePercent}%` : " · rate not set"}
                       {row.pretaxAmt != null ? ` · pre-tax ${formatUsdAmount(row.pretaxAmt)}` : ""}
+                      {row.creditedAmt ? ` · credited ${formatUsdAmount(row.creditedAmt)}` : ""}
+                      {row.creditedAmt && row.commissionableAmt != null
+                        ? ` · commission on ${formatUsdAmount(row.commissionableAmt)}`
+                        : ""}
+                      {row.pretaxNeedsCheck ? " · needs check" : ""}
                     </p>
                   </li>
                 ))}

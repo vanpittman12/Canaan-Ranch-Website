@@ -528,6 +528,21 @@ export async function recordCommissionPayout(input: {
   if (!isRealCalendarDate(input.paidDate)) {
     throw new FirmError("Enter a valid paid date.");
   }
+  const invoiceIds = parseInvoiceIds(input.invoiceIds);
+  const agents = await getAgentStore();
+  const deliveries = await agents.listAllDeliveries();
+  const assignments = await store.listAssignments();
+  const assignmentByEngagement = new Map(assignments.map((row) => [row.engagementId, row.firmId]));
+  const existing = new Set((await store.listPayouts()).flatMap((row) => row.invoiceIds));
+  for (const invoiceId of invoiceIds) {
+    const delivery = deliveries.find((row) => row.invoiceId === invoiceId);
+    if (!delivery || assignmentByEngagement.get(delivery.engagementId) !== firm.id) {
+      throw new FirmError("Each invoice must belong to an engagement currently assigned to this firm.");
+    }
+    if (existing.has(invoiceId)) {
+      throw new FirmError("That invoice is already covered by a payout.");
+    }
+  }
   const row: CommissionPayoutRecord = {
     id: crypto.randomUUID(),
     firmId: firm.id,
@@ -535,7 +550,7 @@ export async function recordCommissionPayout(input: {
     paidDate: input.paidDate,
     reference: input.reference?.trim() || null,
     note: input.note?.trim() || null,
-    invoiceIds: parseInvoiceIds(input.invoiceIds),
+    invoiceIds,
     createdBy: input.createdBy ?? "admin",
     createdAt: new Date().toISOString(),
   };
@@ -701,6 +716,15 @@ async function firmPaymentCommissionView(
       }),
     totals: commissionTotals(rows),
   };
+}
+
+export async function firmCommissionTotalsForUser(email: string) {
+  const { firm } = await requireFirmUser(email);
+  if (!adminOversightEnabled()) {
+    return null;
+  }
+  const { loadCommissionRows, commissionTotals } = await import("../admin/commission");
+  return commissionTotals(await loadCommissionRows({ firmId: firm.id }));
 }
 
 export async function listFirmEngagementViews(email: string, options?: { agentStore?: AgentStore; firmStore?: FirmStore }) {

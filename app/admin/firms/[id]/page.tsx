@@ -198,7 +198,7 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
                 ))}
               </fieldset>
             ) : (
-              <input className="field-control" name="invoiceIds" placeholder="Invoice ids, separated by commas" required />
+              <p className="text-sm text-muted">No owed invoices for this firm.</p>
             )}
             <input className="field-control" name="note" placeholder="Note" />
             <button className="btn-secondary" type="submit">

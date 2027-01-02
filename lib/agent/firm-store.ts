@@ -367,6 +367,10 @@ export function createMemoryFirmStore(): FirmStore {
     },
     async savePayout(row) {
       await withMemoryLock(async () => {
+        const taken = new Set(memory.payouts.flatMap((item) => item.invoiceIds));
+        if (row.invoiceIds.some((invoiceId) => taken.has(invoiceId))) {
+          throw new Error("That invoice is already covered by a payout.");
+        }
         memory.payouts.push({ ...row, invoiceIds: [...row.invoiceIds] });
         await saveMemoryToDisk();
       });
@@ -775,6 +779,15 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
     },
     async savePayout(row) {
       await ensure();
+      for (const invoiceId of row.invoiceIds) {
+        const taken = await db
+          .prepare(`SELECT payout_id FROM firm_commission_payout_invoices WHERE invoice_id = ?`)
+          .bind(invoiceId)
+          .first();
+        if (taken) {
+          throw new Error("That invoice is already covered by a payout.");
+        }
+      }
       await db
         .prepare(
           `INSERT INTO firm_commission_payouts

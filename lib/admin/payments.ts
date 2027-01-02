@@ -2,7 +2,7 @@ import { getAgentStore, type AgentStore } from "../agent/store";
 import { getQboReadAccess } from "../agent/service";
 import { adminOversightEnabled } from "../feature-flags";
 import { businessDateOnly } from "../money";
-import { qboQuery, type QboHttp, type QboInvoice, type QboPayment } from "../qbo/client";
+import { qboQuery, type QboCreditMemo, type QboHttp, type QboInvoice, type QboPayment } from "../qbo/client";
 import { qboInvoiceOpenUrl } from "../qbo/config";
 import { getAdminStore, type AdminOversightStore } from "./store";
 import {
@@ -36,19 +36,56 @@ function daysPastDue(dueDate: string | null, today: string) {
   return Math.floor((now - due) / 86_400_000);
 }
 
+function money(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+export function pretaxFromInvoice(invoice: QboInvoice): { pretaxAmt: number | null; needsCheck: boolean } {
+  const totalAmt = invoice.TotalAmt ?? null;
+  const taxDetail = invoice.TxnTaxDetail;
+  if (taxDetail && taxDetail.TotalTax != null) {
+    if (totalAmt == null) {
+      return { pretaxAmt: null, needsCheck: true };
+    }
+    return { pretaxAmt: money(totalAmt - Number(taxDetail.TotalTax)), needsCheck: false };
+  }
+  const lines = invoice.Line ?? [];
+  const sales = lines.filter(
+    (line) => line.DetailType === "SalesItemLineDetail" || line.SalesItemLineDetail,
+  );
+  const subtotal = lines.find(
+    (line) => line.DetailType === "SubTotalLineDetail" || line.SubTotalLineDetail,
+  );
+  if (sales.length > 0) {
+    return {
+      pretaxAmt: money(sales.reduce((sum, line) => sum + Number(line.Amount ?? 0), 0)),
+      needsCheck: false,
+    };
+  }
+  if (subtotal?.Amount != null) {
+    return { pretaxAmt: money(Number(subtotal.Amount)), needsCheck: false };
+  }
+  return { pretaxAmt: totalAmt, needsCheck: totalAmt != null };
+}
+
 export function classifyPaymentStatus(input: {
   voided: boolean;
   totalAmt: number | null;
   balance: number | null;
   dueDate: string | null;
   today?: string;
+  amountPaid?: number;
+  pretaxAmt?: number | null;
 }): PaymentStatus {
   if (input.voided) {
     return "voided";
   }
   const total = input.totalAmt ?? 0;
   const balance = input.balance ?? total;
-  if (balance <= 0 && total > 0) {
+  const paid = input.amountPaid ?? 0;
+  const pretax = input.pretaxAmt ?? total;
+  const coveredByPayments = pretax > 0 && paid + 0.001 >= pretax;
+  if (coveredByPayments || (balance <= 0 && total > 0 && coveredByPayments)) {
     return "paid";
   }
   const today = input.today ?? businessDateOnly(new Date().toISOString());
@@ -56,7 +93,7 @@ export function classifyPaymentStatus(input: {
   if (overdue) {
     return "overdue";
   }
-  if (balance < total && balance > 0) {
+  if (paid > 0 || (balance < total && balance > 0)) {
     return "partial";
   }
   return "unpaid";
@@ -83,14 +120,13 @@ export function paymentLinesFromInvoice(
     if (!linked) {
       continue;
     }
-    const amount =
-      (payment.Line ?? [])
-        .filter((line) =>
-          (line.LinkedTxn ?? []).some(
-            (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
-          ),
-        )
-        .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0) || Number(payment.TotalAmt ?? 0);
+    const amount = (payment.Line ?? [])
+      .filter((line) =>
+        (line.LinkedTxn ?? []).some(
+          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
+        ),
+      )
+      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
     if (amount > 0 && payment.TxnDate) {
       lines.push({ amount, date: payment.TxnDate });
     }
@@ -98,10 +134,40 @@ export function paymentLinesFromInvoice(
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 
+export function creditLinesFromInvoice(invoice: QboInvoice, credits: QboCreditMemo[]): number {
+  const linkedIds = new Set(
+    (invoice.LinkedTxn ?? [])
+      .filter((row) => row.TxnType === "CreditMemo")
+      .map((row) => row.TxnId),
+  );
+  let credited = 0;
+  for (const credit of credits) {
+    const linked =
+      linkedIds.has(credit.Id) ||
+      (credit.Line ?? []).some((line) =>
+        (line.LinkedTxn ?? []).some(
+          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
+        ),
+      );
+    if (!linked) {
+      continue;
+    }
+    credited += (credit.Line ?? [])
+      .filter((line) =>
+        (line.LinkedTxn ?? []).some(
+          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
+        ),
+      )
+      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+  }
+  return money(credited);
+}
+
 export function snapshotFromInvoice(input: {
   delivery: DeliveryRecord;
   invoice: QboInvoice;
   payments: QboPayment[];
+  creditMemos?: QboCreditMemo[];
   refreshedAt: string;
   today?: string;
 }): PaymentSnapshot {
@@ -111,13 +177,11 @@ export function snapshotFromInvoice(input: {
     (input.invoice.TotalAmt === 0 && /voided/i.test(input.invoice.PrivateNote ?? ""));
   const totalAmt = input.invoice.TotalAmt ?? null;
   const totalTax = input.invoice.TxnTaxDetail?.TotalTax ?? null;
-  const pretaxAmt =
-    totalAmt == null ? null : totalTax == null ? totalAmt : Math.round((totalAmt - totalTax) * 100) / 100;
+  const pretax = pretaxFromInvoice(input.invoice);
   const balance = input.invoice.Balance ?? null;
   const payments = paymentLinesFromInvoice(input.invoice, input.payments);
-  const amountPaid =
-    payments.reduce((sum, row) => sum + row.amount, 0) ||
-    Math.max(0, (totalAmt ?? 0) - (balance ?? 0));
+  const amountPaid = money(payments.reduce((sum, row) => sum + row.amount, 0));
+  const creditedAmt = creditLinesFromInvoice(input.invoice, input.creditMemos ?? []);
   return {
     deliveryId: input.delivery.id,
     engagementId: input.delivery.engagementId,
@@ -129,13 +193,17 @@ export function snapshotFromInvoice(input: {
       balance,
       dueDate: input.invoice.DueDate ?? null,
       today: input.today,
+      amountPaid,
+      pretaxAmt: pretax.pretaxAmt,
     }),
     amountPaid,
     dateLastPaid: payments.at(-1)?.date ?? null,
     balance,
     totalAmt,
     totalTax,
-    pretaxAmt,
+    pretaxAmt: pretax.pretaxAmt,
+    creditedAmt,
+    pretaxNeedsCheck: pretax.needsCheck,
     dueDate: input.invoice.DueDate ?? null,
     emailStatus: input.invoice.EmailStatus ?? null,
     payments,
@@ -241,6 +309,25 @@ export async function refreshPaymentSnapshots(options?: {
         );
         payments = paymentQuery.QueryResponse?.Payment ?? [];
       }
+      const creditIds = [
+        ...new Set(
+          invoices.flatMap((invoice) =>
+            (invoice.LinkedTxn ?? [])
+              .filter((row) => row.TxnType === "CreditMemo")
+              .map((row) => row.TxnId),
+          ),
+        ),
+      ];
+      let creditMemos: QboCreditMemo[] = [];
+      if (creditIds.length > 0) {
+        const creditQuery = await qboQuery<{ QueryResponse?: { CreditMemo?: QboCreditMemo[] } }>(
+          access.connection,
+          access.accessToken,
+          `SELECT * FROM CreditMemo WHERE Id IN (${idList(creditIds)})`,
+          options?.http,
+        );
+        creditMemos = creditQuery.QueryResponse?.CreditMemo ?? [];
+      }
       for (const delivery of batch) {
         const invoice = invoiceById.get(delivery.invoiceId!);
         if (!invoice) {
@@ -258,6 +345,7 @@ export async function refreshPaymentSnapshots(options?: {
             delivery,
             invoice,
             payments,
+            creditMemos,
             refreshedAt,
             today: businessDateOnly(refreshedAt),
           }),

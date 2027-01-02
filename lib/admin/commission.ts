@@ -25,9 +25,13 @@ export type CommissionRow = {
   deliveryId: string;
   invoiceId: string;
   docNumber: string | null;
+  deliveryDate: string | null;
   ratePercent: number | null;
   pretaxAmt: number | null;
+  creditedAmt: number | null;
+  commissionableAmt: number | null;
   commissionCents: number | null;
+  pretaxNeedsCheck: boolean;
   state: CommissionState;
   paymentStatus: PaymentSnapshot["status"] | null;
   amountPaid: number | null;
@@ -49,8 +53,8 @@ export function commissionCents(pretaxAmt: number, ratePercent: number) {
 }
 
 /**
- * Pre-tax total is QuickBooks TotalAmt minus TotalTax when tax is present.
- * If QuickBooks did not return a tax amount, TotalAmt is treated as the subtotal.
+ * Pre-tax total comes from the payment snapshot. If QuickBooks omitted TotalTax,
+ * the snapshot already used invoice line amounts when they were present.
  */
 export function pretaxFromSnapshot(snapshot: PaymentSnapshot | null, delivery: DeliveryRecord) {
   if (snapshot?.pretaxAmt != null) {
@@ -73,8 +77,31 @@ function invoiceVoided(delivery: DeliveryRecord, snapshot: PaymentSnapshot | nul
   );
 }
 
-function credited(snapshot: PaymentSnapshot | null) {
-  return Boolean(snapshot && snapshot.totalAmt === 0 && snapshot.status !== "paid");
+export function creditedAmount(snapshot: PaymentSnapshot | null) {
+  return snapshot?.creditedAmt ?? 0;
+}
+
+export function commissionableAmount(snapshot: PaymentSnapshot | null, delivery: DeliveryRecord) {
+  const pretax = pretaxFromSnapshot(snapshot, delivery);
+  if (pretax == null) {
+    return null;
+  }
+  return Math.max(0, Math.round((pretax - creditedAmount(snapshot)) * 100) / 100);
+}
+
+function fullyCredited(snapshot: PaymentSnapshot | null, delivery: DeliveryRecord) {
+  const pretax = pretaxFromSnapshot(snapshot, delivery);
+  const credited = creditedAmount(snapshot);
+  return pretax != null && pretax > 0 && credited + 0.001 >= pretax;
+}
+
+function paymentsCoverRemainder(snapshot: PaymentSnapshot | null, delivery: DeliveryRecord) {
+  const remaining = commissionableAmount(snapshot, delivery);
+  if (remaining == null || remaining <= 0) {
+    return false;
+  }
+  const paid = snapshot?.amountPaid ?? 0;
+  return paid + 0.001 >= remaining && (snapshot?.balance ?? 1) <= 0;
 }
 
 export function classifyCommission(input: {
@@ -86,7 +113,7 @@ export function classifyCommission(input: {
   if (input.ratePercent == null) {
     return "not_set";
   }
-  const voided = invoiceVoided(input.delivery, input.snapshot) || credited(input.snapshot);
+  const voided = invoiceVoided(input.delivery, input.snapshot) || fullyCredited(input.snapshot, input.delivery);
   if (voided && input.paidOut) {
     return "reversed";
   }
@@ -97,8 +124,7 @@ export function classifyCommission(input: {
     return "paid";
   }
   const deliveryRecorded = input.delivery.status !== "voided";
-  const fullyPaid = input.snapshot?.status === "paid" && (input.snapshot.balance ?? 1) <= 0;
-  if (deliveryRecorded && fullyPaid) {
+  if (deliveryRecorded && paymentsCoverRemainder(input.snapshot, input.delivery)) {
     return "owed";
   }
   return "pending";
@@ -149,9 +175,9 @@ export async function loadCommissionRows(options?: { firmId?: string }) {
     });
     const snapshot = snapshotByDelivery.get(delivery.id) ?? null;
     const pretaxAmt = pretaxFromSnapshot(snapshot, delivery);
-    const paidOut =
-      paidInvoiceIds.has(delivery.invoiceId) ||
-      Boolean(delivery.invoiceDocNumber && paidInvoiceIds.has(delivery.invoiceDocNumber));
+    const creditedAmt = creditedAmount(snapshot);
+    const commissionableAmt = commissionableAmount(snapshot, delivery);
+    const paidOut = paidInvoiceIds.has(delivery.invoiceId);
     const state = classifyCommission({
       ratePercent,
       delivery,
@@ -166,9 +192,14 @@ export async function loadCommissionRows(options?: { firmId?: string }) {
       deliveryId: delivery.id,
       invoiceId: delivery.invoiceId,
       docNumber: delivery.invoiceDocNumber,
+      deliveryDate: delivery.deliveryDate,
       ratePercent,
       pretaxAmt,
-      commissionCents: ratePercent == null || pretaxAmt == null ? null : commissionCents(pretaxAmt, ratePercent),
+      creditedAmt,
+      commissionableAmt,
+      commissionCents:
+        ratePercent == null || commissionableAmt == null ? null : commissionCents(commissionableAmt, ratePercent),
+      pretaxNeedsCheck: Boolean(snapshot?.pretaxNeedsCheck),
       state,
       paymentStatus: snapshot?.status ?? null,
       amountPaid: snapshot?.amountPaid ?? null,

@@ -1,8 +1,8 @@
-const FORMULA_PREFIX = /^[=+\-@]/;
-
 export function csvCell(value: string | number | null | undefined) {
   const raw = value == null ? "" : String(value);
-  const escaped = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
+  const dangerous =
+    /^[\t\r]/.test(raw) || /^[\s]*[=+\-@]/.test(raw);
+  const escaped = dangerous ? `'${raw}` : raw;
   if (/[",\n\r]/.test(escaped)) {
     return `"${escaped.replace(/"/g, '""')}"`;
   }

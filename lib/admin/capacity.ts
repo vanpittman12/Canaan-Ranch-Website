@@ -29,11 +29,9 @@ function liveDeliveries(deliveries: DeliveryRecord[]) {
 }
 
 /**
- * Remaining = total − reserved (letter issued) − delivered, without counting a
- * delivered tortoise twice. Delivered tortoises already sit inside the reserved
- * count once the letter is issued, so remaining subtracts reserved plus any
- * delivered tortoises that are not already inside that reserved count.
- * Going over capacity is informational only.
+ * Per engagement, used = max(reserved if the letter is issued, delivered).
+ * Remaining = total − sum(used). Over-delivery on a reserved engagement still
+ * uses the extra tortoises. Going over capacity is informational only.
  */
 export function capacityTotals(input: {
   engagements: Engagement[];
@@ -42,16 +40,23 @@ export function capacityTotals(input: {
   totalCapacity?: number;
 }) {
   const issued = new Set(input.issuedIds);
-  const reservedEngagements = input.engagements.filter((row) => issued.has(row.id));
-  const reservedIds = new Set(reservedEngagements.map((row) => row.id));
-  const reserved = reservedEngagements.reduce((sum, row) => sum + row.intake.tortoiseCount, 0);
   const live = liveDeliveries(input.deliveries);
+  const reservedEngagements = input.engagements.filter((row) => issued.has(row.id));
+  const reserved = reservedEngagements.reduce((sum, row) => sum + row.intake.tortoiseCount, 0);
   const delivered = deliveredCount(live);
-  const deliveredOutsideReserved = deliveredCount(
-    live.filter((row) => !reservedIds.has(row.engagementId)),
-  );
+  const engagementIds = new Set([
+    ...input.engagements.map((row) => row.id),
+    ...live.map((row) => row.engagementId),
+  ]);
+  let used = 0;
+  for (const id of engagementIds) {
+    const engagement = input.engagements.find((row) => row.id === id);
+    const reservedHere = engagement && issued.has(id) ? engagement.intake.tortoiseCount : 0;
+    const deliveredHere = deliveredCount(live.filter((row) => row.engagementId === id));
+    used += Math.max(reservedHere, deliveredHere);
+  }
   const total = input.totalCapacity ?? siteCapacityTotal();
-  const remaining = total - reserved - deliveredOutsideReserved;
+  const remaining = total - used;
   return {
     openReservations: reservedEngagements.filter((row) => row.status !== "declined").length,
     reserved,
