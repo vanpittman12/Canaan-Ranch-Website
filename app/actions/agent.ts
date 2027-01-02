@@ -4,7 +4,8 @@ import { after } from "next/server";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { agentPortalEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, firmsEnabled } from "@/lib/feature-flags";
+import { FirmError, issueReservationLetter } from "@/lib/agent/firms";
 import {
   AGENT_COOKIE,
   AGENT_LINK_RULE,
@@ -88,7 +89,7 @@ export async function confirmAgentLink(
   } catch (error) {
     return { error: error instanceof AgentError ? error.message : "Unable to sign in." };
   }
-  redirect("/agent/permits");
+  redirect(firmsEnabled() ? "/agent/engagements" : "/agent/permits");
 }
 
 export async function logoutAgent() {
@@ -127,4 +128,28 @@ export async function submitAgentDelivery(
   } catch (error) {
     return { error: error instanceof AgentError ? error.message : "Unable to save the delivery." };
   }
+}
+
+export async function issueFirmReservationLetter(engagementId: string) {
+  const session = await requireAgent();
+  if (!firmsEnabled()) {
+    notFound();
+  }
+  try {
+    await issueReservationLetter({
+      engagementId,
+      actorKind: "firm",
+      actorId: session.email,
+      actorLabel: session.name,
+      firmEmail: session.email,
+    });
+  } catch (error) {
+    if (error instanceof FirmError) {
+      throw error;
+    }
+    throw error;
+  }
+  revalidatePath("/agent/engagements");
+  revalidatePath(`/agent/engagements/${engagementId}`);
+  redirect(`/agent/engagements/${engagementId}`);
 }

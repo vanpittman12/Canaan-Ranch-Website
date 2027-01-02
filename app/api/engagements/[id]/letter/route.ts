@@ -1,5 +1,8 @@
 import { cookies } from "next/headers";
 import { ADMIN_COOKIE, canAccessEngagementDocument } from "@/lib/auth";
+import { AGENT_COOKIE, readAgentSession } from "@/lib/agent/service";
+import { firmCanDownloadLetter } from "@/lib/agent/firms";
+import { firmsEnabled } from "@/lib/feature-flags";
 import { asArrayBuffer, attachmentDisposition } from "@/lib/http";
 import { getEngagement, getUpload } from "@/lib/store";
 
@@ -12,14 +15,18 @@ export async function GET(
   const { id } = await context.params;
   const token = new URL(request.url).searchParams.get("token");
   const jar = await cookies();
-  if (
-    !(await canAccessEngagementDocument({
-      adminToken: jar.get(ADMIN_COOKIE)?.value,
-      downloadToken: token,
-      engagementId: id,
-      kind: "letter",
-    }))
-  ) {
+  const adminOrToken = await canAccessEngagementDocument({
+    adminToken: jar.get(ADMIN_COOKIE)?.value,
+    downloadToken: token,
+    engagementId: id,
+    kind: "letter",
+  });
+  const session = firmsEnabled() ? await readAgentSession(jar.get(AGENT_COOKIE)?.value) : null;
+  const firmAllowed = session ? await firmCanDownloadLetter(session.email, id) : false;
+  if (!adminOrToken && session && !firmAllowed) {
+    return new Response("Reservation letter is not available.", { status: 404 });
+  }
+  if (!adminOrToken && !firmAllowed) {
     return new Response("Authentication required.", { status: 401 });
   }
 

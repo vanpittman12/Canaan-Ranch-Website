@@ -4,6 +4,9 @@
  * AGENT_PORTAL_ENABLED opens the agent portal, invites, deliveries, and
  * invoice creation. FWC_MATCH_ENABLED opens FWC permit matching and also
  * needs QBO_SETUP_ENABLED.
+ * FIRMS_ENABLED switches agent access from one person per permit to firms.
+ * It also needs QBO_SETUP_ENABLED and AGENT_PORTAL_ENABLED. A separate switch
+ * keeps the current per-agent portal unchanged until Van turns firms on.
  */
 function flagOn(name: string) {
   return process.env[name]?.trim().toLowerCase() === "true";
@@ -19,4 +22,8 @@ export function agentPortalEnabled() {
 
 export function fwcMatchEnabled() {
   return qboSetupEnabled() && flagOn("FWC_MATCH_ENABLED");
+}
+
+export function firmsEnabled() {
+  return qboSetupEnabled() && agentPortalEnabled() && flagOn("FIRMS_ENABLED");
 }

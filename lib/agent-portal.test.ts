@@ -92,6 +92,7 @@ describe("agent portal and QuickBooks invoices", () => {
     expect(wrangler).toContain('"QBO_SETUP_ENABLED": "false"');
     expect(wrangler).toContain('"AGENT_PORTAL_ENABLED": "false"');
     expect(wrangler).toContain('"FWC_MATCH_ENABLED": "false"');
+    expect(wrangler).toContain('"FIRMS_ENABLED": "false"');
     expect(wrangler).toContain('"preview_urls": false');
     expect(wrangler).toContain("canaan-preserve-preview");
   });

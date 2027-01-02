@@ -13,7 +13,8 @@ import { AdminPortalForm } from "@/components/admin-portal-form";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { getAgentStore } from "@/lib/agent/store";
-import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, firmsEnabled, fwcMatchEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { redirect } from "next/navigation";
 import { getEngagement } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,9 @@ export default async function AdminAgentsPage() {
   await requireAdmin();
   if (!qboSetupEnabled()) {
     notFound();
+  }
+  if (firmsEnabled()) {
+    redirect("/admin/firms");
   }
   const store = await getAgentStore();
   const [agents, permits] = await Promise.all([store.listAgents(), store.listAllPermits()]);

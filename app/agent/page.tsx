@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { AgentSignInForm } from "@/components/agent-sign-in-form";
 import { BrandMark } from "@/components/brand-mark";
-import { agentPortalEnabled } from "@/lib/feature-flags";
+import { agentPortalEnabled, firmsEnabled } from "@/lib/feature-flags";
 import { AGENT_COOKIE, readAgentSession } from "@/lib/agent/service";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export default async function AgentSignInPage() {
   }
   const jar = await cookies();
   if (await readAgentSession(jar.get(AGENT_COOKIE)?.value)) {
-    redirect("/agent/permits");
+    redirect(firmsEnabled() ? "/agent/engagements" : "/agent/permits");
   }
   return (
     <main className="flex min-h-screen items-center justify-center bg-paper px-5 py-16">

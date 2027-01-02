@@ -10,6 +10,77 @@ export type AgentRecord = {
   deactivatedAt: string | null;
   createdAt: string;
   fwcAgentGta: string | null;
+  firmId: string | null;
+};
+
+export type FirmStatus = "active" | "deactivated";
+
+export type FirmRecord = {
+  id: string;
+  name: string;
+  status: FirmStatus;
+  needsReview: boolean;
+  commissionPercent: string | null;
+  gtaNumbers: string[];
+  createdAt: string;
+  updatedAt: string;
+  deactivatedAt: string | null;
+};
+
+export type EngagementFirmAssignment = {
+  engagementId: string;
+  firmId: string | null;
+  assignedAt: string | null;
+  assignedBy: string | null;
+};
+
+export type EngagementFirmSuggestion = {
+  engagementId: string;
+  firmId: string;
+  reason: string;
+  createdAt: string;
+};
+
+export type FirmAssignmentAudit = {
+  id: string;
+  engagementId: string;
+  action: "assign" | "reassign" | "unassign";
+  fromFirmId: string | null;
+  toFirmId: string | null;
+  actor: string;
+  at: string;
+};
+
+export type LetterIssueRecord = {
+  engagementId: string;
+  issuedAt: string | null;
+  issuedByKind: "admin" | "firm" | "before_tracking" | null;
+  issuedById: string | null;
+  issuedByLabel: string | null;
+  claimOwner: string | null;
+  claimUntil: number | null;
+};
+
+export type CommissionAuditRecord = {
+  id: string;
+  firmId: string | null;
+  engagementId: string | null;
+  previousPercent: string | null;
+  nextPercent: string | null;
+  actor: string;
+  at: string;
+};
+
+export type CommissionPayoutRecord = {
+  id: string;
+  firmId: string;
+  amountCents: number;
+  paidDate: string;
+  reference: string | null;
+  note: string | null;
+  invoiceIds: string[];
+  createdBy: string;
+  createdAt: string;
 };
 export type DeliveryStatus = "submitted" | "corrected" | "voided";
 export type InvoiceStatus =

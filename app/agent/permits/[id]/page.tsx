@@ -7,6 +7,7 @@ import { SiteHeader } from "@/components/site-header";
 import { AgentError, requireAgentPermit } from "@/lib/agent/service";
 import { getAgentStore } from "@/lib/agent/store";
 import { getEngagement } from "@/lib/store";
+import { firmsEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -41,8 +42,11 @@ export default async function AgentPermitPage({
     <div className="min-h-screen bg-paper">
       <SiteHeader />
       <main className="mx-auto w-full max-w-3xl px-5 py-10 sm:px-8">
-        <Link href="/agent/permits" className="text-sm text-muted hover:text-forest">
-          ← Your permits
+        <Link
+          href={firmsEnabled() ? `/agent/engagements/${permit.engagementId}` : "/agent/permits"}
+          className="text-sm text-muted hover:text-forest"
+        >
+          {firmsEnabled() ? "← Engagement" : "← Your permits"}
         </Link>
         <h1 className="type-h1 mt-4 text-forest">Permit {permit.permitNumber}</h1>
         <p className="mt-2 text-sm text-muted">

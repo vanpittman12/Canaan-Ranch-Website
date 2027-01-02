@@ -3,7 +3,7 @@ import { assertDeliveryDate, engagementExpiration } from "./dates";
 import { distinctCustomerDisplayName, escapeQboQueryValue, sanitizeCustomerDisplayName } from "../qbo/customer-name";
 import { getEngagement } from "../store";
 import type { Engagement } from "../types";
-import { agentPortalEnabled, fwcMatchEnabled, qboSetupEnabled } from "../feature-flags";
+import { agentPortalEnabled, firmsEnabled, fwcMatchEnabled, qboSetupEnabled } from "../feature-flags";
 import {
   AGENT_LINK_GENERIC_MESSAGE,
   notifyAgentSignInLink,
@@ -97,9 +97,20 @@ export async function requestAgentSignInLink(
   if (!isPlausibleEmail(email) || !agentPortalEnabled()) {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null as string | null };
   }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
+  }
   const agent = await db.getAgentByEmail(email);
   if (!agent || agent.status !== "active") {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null };
+  }
+  if (firmsEnabled()) {
+    const { getFirmStore } = await import("./firm-store");
+    const firm = agent.firmId ? await (await getFirmStore()).getFirm(agent.firmId) : null;
+    if (!firm || firm.status !== "active") {
+      return { message: AGENT_LINK_GENERIC_MESSAGE, token: null };
+    }
   }
   const token = randomToken();
   const now = Date.now();
@@ -132,6 +143,10 @@ export async function consumeLoginToken(token: string, store?: AgentStore) {
   if (!row || row.expiresAt < Date.now()) {
     throw new AgentError("This sign-in link is invalid or has expired.");
   }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
+  }
   const used = await db.markLoginTokenUsed(row.id, Date.now());
   if (!used) {
     throw new AgentError("This sign-in link has already been used.");
@@ -139,6 +154,13 @@ export async function consumeLoginToken(token: string, store?: AgentStore) {
   const agent = await db.getAgentByEmail(row.email);
   if (!agent || agent.status !== "active") {
     throw new AgentError("This sign-in link is invalid or has expired.");
+  }
+  if (firmsEnabled()) {
+    const { getFirmStore } = await import("./firm-store");
+    const firm = agent.firmId ? await (await getFirmStore()).getFirm(agent.firmId) : null;
+    if (!firm || firm.status !== "active") {
+      throw new AgentError("This sign-in link is invalid or has expired.");
+    }
   }
   const sessionToken = randomToken();
   const now = Date.now();
@@ -162,12 +184,23 @@ export async function readAgentSession(cookie: string | undefined | null, store?
   if (!session || session.revokedAt || session.expiresAt < Date.now()) {
     return null;
   }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
+  }
   const agent = await db.getAgentByEmail(session.email);
   if (!agent || agent.status !== "active") {
     return null;
   }
+  if (firmsEnabled()) {
+    const { getFirmStore } = await import("./firm-store");
+    const firm = agent.firmId ? await (await getFirmStore()).getFirm(agent.firmId) : null;
+    if (!firm || firm.status !== "active") {
+      return null;
+    }
+  }
   const permits = (await db.listPermitsByEmail(session.email)).filter((row) => row.status === "active");
-  return { email: session.email, name: agent.name, permits };
+  return { email: session.email, name: agent.name, permits, firmId: agent.firmId ?? null };
 }
 
 export async function logoutAgentSession(cookie: string | undefined | null, store?: AgentStore) {
@@ -184,6 +217,18 @@ export async function logoutAgentSession(cookie: string | undefined | null, stor
 export async function requireAgentPermit(email: string, permitId: string, store?: AgentStore) {
   const db = store ?? (await getAgentStore());
   const permit = await db.getPermit(permitId);
+  if (firmsEnabled()) {
+    const { requireFirmPermit } = await import("./firms");
+    try {
+      await requireFirmPermit(email, permitId, db);
+    } catch {
+      throw new AgentError("Permit not found.");
+    }
+    if (!permit || permit.status !== "active") {
+      throw new AgentError("Permit not found.");
+    }
+    return permit;
+  }
   const agent = permit?.agentId ? await db.getAgent(permit.agentId) : null;
   if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== email) {
     throw new AgentError("Permit not found.");
@@ -213,6 +258,25 @@ export async function addAgent(input: {
   if (await db.getAgentByEmail(email)) {
     throw new AgentError("That email is already used by another agent.");
   }
+  let firmId: string | null = null;
+  if (firmsEnabled()) {
+    const { getFirmStore } = await import("./firm-store");
+    const { DEFAULT_FIRM_COMMISSION_PERCENT } = await import("./commission");
+    const firms = await getFirmStore();
+    const now = new Date().toISOString();
+    firmId = crypto.randomUUID();
+    await firms.saveFirm({
+      id: firmId,
+      name,
+      status: "active",
+      needsReview: true,
+      commissionPercent: DEFAULT_FIRM_COMMISSION_PERCENT,
+      gtaNumbers: fwcMatchEnabled() && input.fwcAgentGta?.trim() ? [input.fwcAgentGta.trim()] : [],
+      createdAt: now,
+      updatedAt: now,
+      deactivatedAt: null,
+    });
+  }
   const agent = {
     id: crypto.randomUUID(),
     name,
@@ -222,6 +286,7 @@ export async function addAgent(input: {
     deactivatedAt: null,
     createdAt: new Date().toISOString(),
     fwcAgentGta: fwcMatchEnabled() ? input.fwcAgentGta?.trim() || null : null,
+    firmId,
   };
   await db.saveAgent(agent);
   return agent;
@@ -258,6 +323,7 @@ export async function updateAgent(input: {
   }
   const next = {
     ...agent,
+    firmId: agent.firmId ?? null,
     name,
     email,
     fwcAgentGta: !fwcMatchEnabled()

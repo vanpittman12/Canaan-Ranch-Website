@@ -6,7 +6,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveStorageAdapter } from "../storage/resolve";
-import { AGENT_PORTAL_SCHEMA } from "./schema";
+import { AGENT_FIRMS_SCHEMA, AGENT_PORTAL_SCHEMA } from "./schema";
+import { firmsEnabled } from "../feature-flags";
+import { resetFirmStoreForTests } from "./firm-store";
 import type {
   AgentRecord,
   AgentSessionRecord,
@@ -172,6 +174,7 @@ async function loadMemoryFromDisk() {
     memory.agents = memory.agents.map((row) => ({
       ...row,
       fwcAgentGta: row.fwcAgentGta ?? null,
+      firmId: row.firmId ?? null,
     }));
     memory.deliveries = memory.deliveries.map((row) => ({
       ...row,
@@ -195,6 +198,7 @@ async function saveMemoryToDisk() {
 export function resetAgentStoreForTests() {
   memory = emptyMemory();
   persistEnabled = false;
+  resetFirmStoreForTests();
 }
 
 function defaultSettings(engagementId: string): DeliverySettings {
@@ -209,15 +213,15 @@ function defaultSettings(engagementId: string): DeliverySettings {
 export function createMemoryAgentStore(): AgentStore {
   return {
     async listAgents() {
-      return memory.agents.map((row) => ({ ...row, fwcAgentGta: row.fwcAgentGta ?? null }));
+      return memory.agents.map((row) => ({ ...row, fwcAgentGta: row.fwcAgentGta ?? null, firmId: row.firmId ?? null }));
     },
     async getAgent(id) {
       const row = memory.agents.find((item) => item.id === id);
-      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null, firmId: row.firmId ?? null } : null;
     },
     async getAgentByEmail(email) {
       const row = memory.agents.find((item) => item.email === email);
-      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null } : null;
+      return row ? { ...row, fwcAgentGta: row.fwcAgentGta ?? null, firmId: row.firmId ?? null } : null;
     },
     async saveAgent(agent) {
       await withMemoryLock(async () => {
@@ -251,6 +255,24 @@ export function createMemoryAgentStore(): AgentStore {
       return memory.permits.map((row) => hydratePermit(row));
     },
     async listPermitsByEmail(email) {
+      if (firmsEnabled()) {
+        const agent = memory.agents.find((item) => item.email === email);
+        if (!agent || agent.status !== "active" || !agent.firmId) {
+          return [];
+        }
+        const { getFirmStore } = await import("./firm-store");
+        const firms = await getFirmStore();
+        const firm = await firms.getFirm(agent.firmId);
+        if (!firm || firm.status !== "active") {
+          return [];
+        }
+        const assigned = new Set(
+          (await firms.listAssignmentsForFirm(firm.id)).map((row) => row.engagementId),
+        );
+        return memory.permits
+          .filter((row) => assigned.has(row.engagementId) && row.status === "active")
+          .map((row) => hydratePermit(row));
+      }
       return memory.permits
         .filter((row) => {
           const agent = memory.agents.find((item) => item.id === row.agentId);
@@ -467,9 +489,28 @@ export function createMemoryAgentStore(): AgentStore {
           return "duplicate";
         }
         const permit = memory.permits.find((row) => row.id === delivery.permitId);
-        const agent = memory.agents.find((row) => row.id === permit?.agentId);
-        if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
-          return "forbidden";
+        if (firmsEnabled()) {
+          const agent = memory.agents.find((row) => row.email === agentEmail);
+          const { getFirmStore } = await import("./firm-store");
+          const firms = await getFirmStore();
+          const firm = agent?.firmId ? await firms.getFirm(agent.firmId) : null;
+          const assignment = permit ? await firms.getAssignment(permit.engagementId) : null;
+          if (
+            !permit ||
+            permit.status !== "active" ||
+            !agent ||
+            agent.status !== "active" ||
+            !firm ||
+            firm.status !== "active" ||
+            assignment?.firmId !== firm.id
+          ) {
+            return "forbidden";
+          }
+        } else {
+          const agent = memory.agents.find((row) => row.id === permit?.agentId);
+          if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
+            return "forbidden";
+          }
         }
         const accepted = memory.deliveries
           .filter((row) => row.engagementId === delivery.engagementId && row.status !== "voided")
@@ -723,6 +764,7 @@ function agentFromDb(row: Record<string, unknown>): AgentRecord {
     deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : null,
     createdAt: String(row.created_at),
     fwcAgentGta: row.fwc_agent_gta ? String(row.fwc_agent_gta) : null,
+    firmId: null,
   };
 }
 
@@ -731,11 +773,27 @@ async function gtaForAgent(db: D1Binding, agentId: string) {
   return row?.fwc_agent_gta ? String(row.fwc_agent_gta) : null;
 }
 
+async function firmIdForAgent(db: D1Binding, agentId: string) {
+  if (!firmsEnabled()) {
+    return null;
+  }
+  try {
+    const row = await db.prepare(`SELECT firm_id FROM agent_firm_memberships WHERE agent_id = ?`).bind(agentId).first();
+    return row?.firm_id ? String(row.firm_id) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function withGta(db: D1Binding, agent: AgentRecord | null) {
   if (!agent) {
     return null;
   }
-  return { ...agent, fwcAgentGta: await gtaForAgent(db, agent.id) };
+  return {
+    ...agent,
+    fwcAgentGta: await gtaForAgent(db, agent.id),
+    firmId: await firmIdForAgent(db, agent.id),
+  };
 }
 
 function permitFromDb(row: Record<string, unknown>): PermitRecord {
@@ -805,12 +863,11 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
 }
 
 const d1SchemaReady = new WeakSet<D1Binding>();
+const d1FirmSchemaReady = new WeakSet<D1Binding>();
 
 export function createD1AgentStore(db: D1Binding): AgentStore {
   const ensure = async () => {
-    if (d1SchemaReady.has(db)) {
-      return;
-    }
+    if (!d1SchemaReady.has(db)) {
     await db.batch(AGENT_PORTAL_SCHEMA.map((sql) => db.prepare(sql)));
     for (const column of [
       "invoice_pending_request_id TEXT",
@@ -837,7 +894,12 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         )`,
       )
       .run();
-    d1SchemaReady.add(db);
+      d1SchemaReady.add(db);
+    }
+    if (firmsEnabled() && !d1FirmSchemaReady.has(db)) {
+      await db.batch(AGENT_FIRMS_SCHEMA.map((sql) => db.prepare(sql)));
+      d1FirmSchemaReady.add(db);
+    }
   };
 
   return {
@@ -880,6 +942,21 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             agent.createdAt,
           )
           .run();
+        if (firmsEnabled()) {
+          const now = new Date().toISOString();
+          if (agent.firmId) {
+            await db
+              .prepare(
+                `INSERT INTO agent_firm_memberships (agent_id, firm_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(agent_id) DO UPDATE SET firm_id=excluded.firm_id, updated_at=excluded.updated_at`,
+              )
+              .bind(agent.id, agent.firmId, now, now)
+              .run();
+          } else {
+            await db.prepare(`DELETE FROM agent_firm_memberships WHERE agent_id = ?`).bind(agent.id).run();
+          }
+        }
         await db
           .prepare(
             `INSERT INTO agent_fwc_numbers (agent_id, fwc_agent_gta) VALUES (?, ?)
@@ -927,6 +1004,22 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
     },
     async listPermitsByEmail(email) {
       await ensure();
+      if (firmsEnabled()) {
+        const { results } = await db
+          .prepare(
+            `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
+             FROM engagement_permits p
+             JOIN engagement_firm_assignments efa ON efa.engagement_id = p.engagement_id
+             JOIN firms f ON f.id = efa.firm_id
+             JOIN agent_firm_memberships m ON m.firm_id = f.id
+             JOIN agents u ON u.id = m.agent_id
+             LEFT JOIN agents a ON a.id = p.agent_id
+             WHERE u.email_normalized = ? AND u.status = 'active' AND f.status = 'active' AND p.status = 'active'`,
+          )
+          .bind(email)
+          .all();
+        return results.map(permitFromDb);
+      }
       const { results } = await db
         .prepare(
           `SELECT p.*, a.name AS agent_name, a.email_normalized AS agent_email
@@ -1380,9 +1473,18 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             )
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (
-              SELECT 1 FROM engagement_permits p
+              ${
+                firmsEnabled()
+                  ? `SELECT 1 FROM engagement_permits p
+              JOIN engagement_firm_assignments efa ON efa.engagement_id = p.engagement_id
+              JOIN firms f ON f.id = efa.firm_id
+              JOIN agent_firm_memberships m ON m.firm_id = f.id
+              JOIN agents u ON u.id = m.agent_id
+              WHERE p.id = ? AND p.status = 'active' AND u.status = 'active' AND f.status = 'active' AND u.email_normalized = ?`
+                  : `SELECT 1 FROM engagement_permits p
               JOIN agents a ON a.id = p.agent_id
-              WHERE p.id = ? AND p.status = 'active' AND a.status = 'active' AND a.email_normalized = ?
+              WHERE p.id = ? AND p.status = 'active' AND a.status = 'active' AND a.email_normalized = ?`
+              }
             ) AND (? = 1 OR (
               SELECT COALESCE(SUM(adults + juveniles), 0) FROM deliveries
               WHERE engagement_id = ? AND status != 'voided'
@@ -1436,9 +1538,29 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
           .run();
         if ((result.meta?.changes ?? 0) === 0) {
           const permit = await this.getPermit(delivery.permitId);
-          const agent = permit?.agentId ? await this.getAgent(permit.agentId) : null;
-          if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
-            return "forbidden";
+          if (firmsEnabled()) {
+            const agent = await this.getAgentByEmail(agentEmail);
+            const { getFirmStore } = await import("./firm-store");
+            const firms = getFirmStore();
+            const firmStore = await firms;
+            const firm = agent?.firmId ? await firmStore.getFirm(agent.firmId) : null;
+            const assignment = permit ? await firmStore.getAssignment(permit.engagementId) : null;
+            if (
+              !permit ||
+              permit.status !== "active" ||
+              !agent ||
+              agent.status !== "active" ||
+              !firm ||
+              firm.status !== "active" ||
+              assignment?.firmId !== firm.id
+            ) {
+              return "forbidden";
+            }
+          } else {
+            const agent = permit?.agentId ? await this.getAgent(permit.agentId) : null;
+            if (!permit || permit.status !== "active" || !agent || agent.status !== "active" || agent.email !== agentEmail) {
+              return "forbidden";
+            }
           }
           return "capacity";
         }
