@@ -30,6 +30,7 @@ export async function loadAdminOverview(now: Date = new Date()) {
   }
   const engagements = await listEngagements();
   const agents = qboSetupEnabled() ? await getAgentStore() : null;
+  const qboConnection = agents ? await agents.getQboConnection() : null;
   const deliveries = agents ? await agents.listAllDeliveries() : [];
   const permits = agents ? await agents.listAllPermits() : [];
   let issuedIds: string[] = [];
@@ -197,6 +198,7 @@ export async function loadAdminOverview(now: Date = new Date()) {
     payments,
     commissions,
     commissionTotals: commissionTotals(commissions),
+    qboConnected: qboConnection?.status === "connected",
     refresh,
     snapshots,
     featureCounts: {

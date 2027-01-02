@@ -12,7 +12,7 @@ import { SiteHeader } from "@/components/site-header";
 import { qboSetupEnabled } from "@/lib/feature-flags";
 import { getAgentStore } from "@/lib/agent/store";
 import { listQboItems } from "@/lib/agent/service";
-import { qboEnvironment, qboRedirectUri } from "@/lib/qbo/config";
+import { qboClientCredentials, qboEnvironment, qboRedirectUri } from "@/lib/qbo/config";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +27,8 @@ export default async function AdminQuickBooksPage() {
   await requireAdmin();
   const store = await getAgentStore();
   const connection = await store.getQboConnection();
+  const connected = connection?.status === "connected";
+  const hasCredentials = Boolean(qboClientCredentials());
   let items: Array<{ Id: string; Name: string }> = [];
   let itemsError: string | null = null;
   if (connection?.status === "connected") {
@@ -53,7 +55,7 @@ export default async function AdminQuickBooksPage() {
           <dl className="mt-4 grid gap-2 text-sm">
             <div>
               <dt className="text-muted">Status</dt>
-              <dd>{connection?.status ?? "disconnected"}</dd>
+              <dd>{connected ? "Connected" : "QuickBooks not connected"}</dd>
             </div>
             <div>
               <dt className="text-muted">Company</dt>
@@ -79,7 +81,7 @@ export default async function AdminQuickBooksPage() {
             ) : null}
           </dl>
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-            {connection?.status === "connected" ? (
+            {connected ? (
               <form action={disconnectQuickBooks}>
                 <button className="btn-danger" type="submit">
                   Disconnect
@@ -91,12 +93,18 @@ export default async function AdminQuickBooksPage() {
                   Connect mock company
                 </button>
               </form>
-            ) : (
+            ) : hasCredentials ? (
               <form action={connectQuickBooks}>
                 <button className="btn-primary" type="submit">
                   Connect QuickBooks
                 </button>
               </form>
+            ) : (
+              <p className="rounded-[12px] border border-line bg-paper px-4 py-3 text-sm text-muted">
+                QuickBooks not connected. Intuit API keys are not configured yet. Deliveries still
+                record normally; invoice creation and payment sync stay paused until QuickBooks is
+                connected.
+              </p>
             )}
           </div>
         </section>
