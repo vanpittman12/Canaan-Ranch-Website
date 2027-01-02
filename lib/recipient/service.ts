@@ -666,10 +666,11 @@ export async function saveProjectSummary(input: {
 /**
  * Endowment accrual rule:
  * Owed count is max(log rows, accepted non-voided delivered count).
- * Logged tortoises use the rate on Date Received. Delivered tortoises not yet
- * logged use the rate on the delivery date. As log rows fill in, they replace
- * delivery units one for one, so the covered count never drops. If the log has
- * more rows than deliveries, count the log rows.
+ * The obligation arises when the tortoise is received, which is the delivery.
+ * A log row that replaces a delivered unit keeps that delivery date’s rate.
+ * Only extra log rows beyond the delivered count use their own Date Received
+ * rate. Unlogged delivered tortoises use the delivery date. The covered count
+ * never drops as the log fills in.
  */
 export async function refreshPermitAccruals(permitId: string, store?: RecipientStore) {
   if (!recipientRecordsEnabled()) {
@@ -687,47 +688,63 @@ export async function refreshPermitAccruals(permitId: string, store?: RecipientS
   const deliveries = (await agents.listDeliveriesForPermit(permitId))
     .filter((row) => row.status !== "voided")
     .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || a.id.localeCompare(b.id));
-  const delivered = deliveries.reduce((sum, row) => sum + row.adults + row.juveniles, 0);
   const now = new Date().toISOString();
-  const next = [];
-  for (const log of logs) {
-    const prior = snapshot.get(`log:${log.id}`);
+  const units: Array<{ deliveryId: string; date: string; rateCents: number }> = [];
+  for (const delivery of deliveries) {
+    const prior = snapshot.get(`delivery:${delivery.id}`);
     const rateCents =
-      prior && prior.receivedDate === log.dateReceived ? prior.rateCents : await rateOnDate(log.dateReceived, db);
+      prior && prior.receivedDate === delivery.deliveryDate
+        ? prior.rateCents
+        : await rateOnDate(delivery.deliveryDate, db);
+    const count = delivery.adults + delivery.juveniles;
+    for (let index = 0; index < count; index += 1) {
+      units.push({ deliveryId: delivery.id, date: delivery.deliveryDate, rateCents });
+    }
+  }
+  const next = [];
+  for (const [index, log] of logs.entries()) {
+    const prior = snapshot.get(`log:${log.id}`);
+    const replaced = units[index];
+    const receivedDate = replaced ? replaced.date : log.dateReceived;
+    const rateCents = replaced
+      ? replaced.rateCents
+      : prior && prior.receivedDate === log.dateReceived
+        ? prior.rateCents
+        : await rateOnDate(log.dateReceived, db);
     next.push({
       id: prior?.id ?? crypto.randomUUID(),
       permitId,
       engagementId: permit.engagementId,
       source: "log" as const,
       sourceId: log.id,
-      receivedDate: log.dateReceived,
+      receivedDate,
       tortoiseCount: 1,
       rateCents,
       amountCents: rateCents,
       createdAt: prior?.createdAt ?? now,
     });
   }
-  let remaining = Math.max(0, delivered - logs.length);
-  for (const delivery of deliveries) {
-    if (remaining <= 0) {
-      break;
+  const leftover = new Map<string, { date: string; rateCents: number; count: number }>();
+  for (const unit of units.slice(logs.length)) {
+    const current = leftover.get(unit.deliveryId);
+    if (current) {
+      current.count += 1;
+    } else {
+      leftover.set(unit.deliveryId, { date: unit.date, rateCents: unit.rateCents, count: 1 });
     }
-    const available = delivery.adults + delivery.juveniles;
-    const count = Math.min(available, remaining);
-    remaining -= count;
-    const prior = snapshot.get(`delivery:${delivery.id}`);
-    const rateCents =
-      prior && prior.receivedDate === delivery.deliveryDate ? prior.rateCents : await rateOnDate(delivery.deliveryDate, db);
+  }
+  for (const [deliveryId, unit] of leftover) {
+    const prior = snapshot.get(`delivery:${deliveryId}`);
     next.push({
       id: prior?.id ?? crypto.randomUUID(),
       permitId,
       engagementId: permit.engagementId,
       source: "delivery" as const,
-      sourceId: delivery.id,
-      receivedDate: delivery.deliveryDate,
-      tortoiseCount: count,
-      rateCents,
-      amountCents: rateCents * count,
+      sourceId: deliveryId,
+      receivedDate: unit.date,
+      tortoiseCount: unit.count,
+      rateCents: unit.rateCents,
+      amountCents: unit.rateCents * unit.count,
       createdAt: prior?.createdAt ?? now,
     });
   }

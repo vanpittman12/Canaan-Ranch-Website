@@ -33,8 +33,8 @@ export default async function AdminEndowmentPage() {
           Canaan Preserve sets aside {formatUsdCents(overview.settings.endowmentRateCents)} for each
           tortoise received. This is the site’s own trust obligation. It is not billed to the donor.
           The amount owed covers the larger of the tortoise-log count and the accepted delivery
-          count. Logged tortoises use the rate on the date received. Delivered tortoises not yet
-          logged use the rate on the delivery date. The same tortoise is not counted twice.
+          count. A log row that replaces a delivered tortoise keeps the delivery date’s rate. Only
+          extra log rows use their own date received. The same tortoise is not counted twice.
         </p>
         {overview.totals.overdueCount > 0 ? (
           <p className="mt-4 rounded-[12px] border border-terracotta bg-white px-4 py-3 text-sm text-terracotta">

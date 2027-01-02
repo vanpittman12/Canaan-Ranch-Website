@@ -36,8 +36,10 @@ export function escapeFormula(value: string) {
 }
 
 export const MAX_XLSX_COLUMNS = 16384; // XFD
+export const MAX_IMPORT_COLUMNS = 64;
 export const MAX_XLSX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 5000;
+export const MAX_STORED_CELLS = MAX_IMPORT_ROWS * MAX_IMPORT_COLUMNS;
 
 export class XlsxReadError extends Error {
   constructor(message: string) {
@@ -285,63 +287,88 @@ export function readXlsx(bytes: Uint8Array): ReadSheet[] {
     const path = target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`;
     const xml = strFromU8(files[path] ?? files[`xl/${target}`] ?? new Uint8Array());
     const merges = [...xml.matchAll(/<mergeCell[^>]*ref="([^"]+)"/g)].map((match) => match[1]);
+    const rowXmls = [...xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)].map((match) => match[1]);
+    if (rowXmls.length > MAX_IMPORT_ROWS + 1) {
+      throw new XlsxReadError("This spreadsheet has more than 5,000 rows.");
+    }
+    const probeLimit = Math.min(rowXmls.length, 20);
+    let headerWidth = 0;
+    let headerFilled = 0;
+    for (let index = 0; index < probeLimit; index += 1) {
+      const probe = parseSheetRow(rowXmls[index], MAX_IMPORT_COLUMNS, shared, dateStyles);
+      const width = lastRealColumn(probe);
+      const filled = probe.filter((cell) => cell != null && cell !== "").length;
+      if (filled > headerFilled || (filled === headerFilled && width > headerWidth)) {
+        headerFilled = filled;
+        headerWidth = width;
+      }
+    }
+    const columnCap = headerWidth > 0 ? Math.min(headerWidth, MAX_IMPORT_COLUMNS) : MAX_IMPORT_COLUMNS;
     const rows: Array<Array<string | number | null>> = [];
-    for (const rowMatch of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
-      const cells: Array<string | number | null> = [];
-      for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
-        const attrs = cellMatch[1];
-        const body = cellMatch[2];
-        const ref = /r="([^"]+)"/.exec(attrs)?.[1] ?? "A1";
-        const index = colIndex(ref);
-        if (index >= MAX_XLSX_COLUMNS) {
-          throw new XlsxReadError("This spreadsheet uses a column past XFD.");
-        }
-        while (cells.length < index) {
-          cells.push(null);
-        }
-        const type = /t="([^"]+)"/.exec(attrs)?.[1];
-        const style = Number(/s="(\d+)"/.exec(attrs)?.[1] ?? "0");
-        if (type === "inlineStr") {
-          const text = [...body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((item) => decodeXml(item[1])).join("");
-          cells[index] = text;
-        } else if (type === "s") {
-          const value = Number(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "0");
-          cells[index] = shared[value] ?? "";
-        } else {
-          const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1];
-          if (raw == null) {
-            cells[index] = null;
-          } else if (dateStyles.has(style)) {
-            cells[index] = dateFromExcelSerial(Number(raw));
-          } else {
-            const num = Number(raw);
-            cells[index] = Number.isFinite(num) ? num : raw;
-          }
-        }
+    let storedCells = 0;
+    for (const rowXml of rowXmls) {
+      const cells = parseSheetRow(rowXml, columnCap, shared, dateStyles);
+      storedCells += cells.length;
+      if (storedCells > MAX_STORED_CELLS) {
+        throw new XlsxReadError("This spreadsheet has too many cells to open.");
       }
       rows.push(cells);
-      if (rows.length > MAX_IMPORT_ROWS + 1) {
-        throw new XlsxReadError("This spreadsheet has more than 5,000 rows.");
-      }
     }
-    const header = rows[0] ?? [];
-    let headerWidth = header.length;
-    while (headerWidth > 0 && (header[headerWidth - 1] == null || header[headerWidth - 1] === "")) {
-      headerWidth -= 1;
-    }
-    const trimmed = rows.map((row, rowIndex) => {
-      const next = row.slice(0, MAX_XLSX_COLUMNS);
-      if (rowIndex === 0) {
-        return next.slice(0, headerWidth);
-      }
-      while (next.length > headerWidth && (next[next.length - 1] == null || next[next.length - 1] === "")) {
-        next.pop();
-      }
-      return next;
-    });
-    sheets.push({ name, rows: trimmed, merges });
+    sheets.push({ name, rows, merges });
   }
   return sheets;
+}
+
+function lastRealColumn(cells: Array<string | number | null>) {
+  let width = Math.min(cells.length, MAX_IMPORT_COLUMNS);
+  while (width > 0 && (cells[width - 1] == null || cells[width - 1] === "")) {
+    width -= 1;
+  }
+  return width;
+}
+
+function parseSheetRow(
+  rowXml: string,
+  maxCols: number,
+  shared: string[],
+  dateStyles: Set<number>,
+) {
+  const cells: Array<string | number | null> = [];
+  for (const cellMatch of rowXml.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+    const attrs = cellMatch[1];
+    const body = cellMatch[2];
+    const ref = /r="([^"]+)"/.exec(attrs)?.[1] ?? "A1";
+    const index = colIndex(ref);
+    if (index >= MAX_XLSX_COLUMNS) {
+      throw new XlsxReadError("This spreadsheet uses a column past XFD.");
+    }
+    if (index >= maxCols) {
+      continue;
+    }
+    while (cells.length < index) {
+      cells.push(null);
+    }
+    const type = /t="([^"]+)"/.exec(attrs)?.[1];
+    const style = Number(/s="(\d+)"/.exec(attrs)?.[1] ?? "0");
+    if (type === "inlineStr") {
+      const text = [...body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((item) => decodeXml(item[1])).join("");
+      cells[index] = text;
+    } else if (type === "s") {
+      const value = Number(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1] ?? "0");
+      cells[index] = shared[value] ?? "";
+    } else {
+      const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1];
+      if (raw == null) {
+        cells[index] = null;
+      } else if (dateStyles.has(style)) {
+        cells[index] = dateFromExcelSerial(Number(raw));
+      } else {
+        const num = Number(raw);
+        cells[index] = Number.isFinite(num) ? num : raw;
+      }
+    }
+  }
+  return cells;
 }
 
 export function parseDateCell(value: string | number | null | undefined): string | null {

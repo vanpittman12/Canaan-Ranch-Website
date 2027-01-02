@@ -653,13 +653,13 @@ describe("recipient-site records", () => {
       expect(permitA.tortoiseCount).toBe(Math.max(logged, 3));
       if (logged < 3) {
         expect(permitA.source).toBe("mixed");
-        expect(permitA.owedCents).toBe(logged * 60000 + (3 - logged) * 56739);
+        expect(permitA.owedCents).toBe(3 * 56739);
       } else if (logged === 3) {
         expect(permitA.source).toBe("log");
-        expect(permitA.owedCents).toBe(3 * 60000);
+        expect(permitA.owedCents).toBe(3 * 56739);
       } else {
         expect(permitA.tortoiseCount).toBe(4);
-        expect(permitA.owedCents).toBe(4 * 60000);
+        expect(permitA.owedCents).toBe(3 * 56739 + 60000);
       }
     }
     const warnings = await collectWarnings({ permitId: setup.permitA.id });
@@ -830,5 +830,79 @@ describe("recipient-site records", () => {
       (await import("fflate")).unzipSync(bytes)["xl/styles.xml"],
     );
     expect(xml).toContain('cellStyle name="Normal"');
+  });
+
+  it("keeps the delivery-date rate when a later log row replaces that tortoise", async () => {
+    const setup = await twoFirms();
+    await submitDelivery({
+      email: setup.userA.email,
+      permitId: setup.permitA.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+    });
+    const before = (await loadEndowmentOverview()).permits.find((row) => row.permitId === setup.permitA.id)!;
+    expect(before.owedCents).toBe(56739);
+    await saveRecipientSettings({ rate: "100.00", overdueDays: "30", actor: "Canaan Preserve" });
+    await saveTortoiseRow({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      permitId: setup.permitA.id,
+      draft: draft("CUT-1", "Male", "2027-01-01"),
+    });
+    const after = (await loadEndowmentOverview()).permits.find((row) => row.permitId === setup.permitA.id)!;
+    expect(after.tortoiseCount).toBe(1);
+    expect(after.owedCents).toBe(56739);
+  });
+
+  it("ignores cells past the header and stays small for 5,000 XFD rows", async () => {
+    const rows = [
+      `<row r="1"><c r="A1" t="inlineStr"><is><t>Date Received</t></is></c><c r="B1" t="inlineStr"><is><t>Gopher Tortoise ID</t></is></c><c r="C1" t="inlineStr"><is><t>Sex</t></is></c></row>`,
+    ];
+    for (let index = 0; index < 5000; index += 1) {
+      rows.push(
+        `<row r="${index + 2}"><c r="A${index + 2}" t="inlineStr"><is><t>2026-02-01</t></is></c><c r="B${index + 2}" t="inlineStr"><is><t>X-${index}</t></is></c><c r="C${index + 2}" t="inlineStr"><is><t>Male</t></is></c><c r="XFD${index + 2}" t="inlineStr"><is><t>wide</t></is></c></row>`,
+      );
+    }
+    const bytes = zipSync({
+      "xl/workbook.xml": strToU8(
+        `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Log" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<?xml version="1.0"?><worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+      ),
+    });
+    const heapBefore = process.memoryUsage().heapUsed;
+    const started = Date.now();
+    const sheets = readXlsx(bytes);
+    const elapsed = Date.now() - started;
+    const storedCells = sheets.reduce((sum, sheet) => sum + sheet.rows.reduce((rowSum, row) => rowSum + row.length, 0), 0);
+    const heapGrowth = process.memoryUsage().heapUsed - heapBefore;
+    expect(sheets[0]?.rows).toHaveLength(5001);
+    expect(sheets[0]?.rows.every((row) => row.length <= 3)).toBe(true);
+    expect(storedCells).toBeLessThanOrEqual(5001 * 3);
+    expect(elapsed).toBeLessThan(1000);
+    expect(heapGrowth).toBeLessThan(80 * 1024 * 1024);
+  });
+
+  it("does not keep a project in a date filter only because of a voided transfer", async () => {
+    const setup = await twoFirms();
+    const delivery = await submitDelivery({
+      email: setup.userB.email,
+      permitId: setup.permitB.id,
+      deliveryDate: "2026-04-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-04-01T15:00:00.000Z"),
+    });
+    await voidDelivery({ deliveryId: delivery.id, reason: "Wrong load", invoiceAlreadySent: false });
+    const dated = readXlsx(await buildRecipientWorkbook({ from: "2026-03-01", to: "2026-05-01" }));
+    expect(JSON.stringify(dated)).not.toContain("Beta Flatwoods");
+    expect(JSON.stringify(dated)).not.toContain("GT-B");
   });
 });

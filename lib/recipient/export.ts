@@ -56,7 +56,7 @@ export async function buildRecipientWorkbook(filters: ExportFilters = {}) {
     const logs = await store.listLog(project.permitId);
     const transfers = await store.listTransfers(project.permitId);
     const logHit = logs.some((row) => inRange(row.dateReceived, filters));
-    const transferHit = transfers.some((row) => inRange(row.transferDate, filters));
+    const transferHit = transfers.some((row) => !row.voided && inRange(row.transferDate, filters));
     if (!filters.from && !filters.to) {
       included.push(project);
     } else if (logHit || transferHit) {
