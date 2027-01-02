@@ -50,65 +50,10 @@ export type AdminActionState = {
 
 async function mergeDocuSignSend(
   engagementId: string,
-  sent: Pick<Engagement, "docusign" | "status" | "acceptedAt" | "intake">,
+  sent: Pick<Engagement, "docusign" | "status" | "acceptedAt" | "intake" | "docusignSendToken">,
 ) {
-  const { engagementRates } = await import("@/lib/agent/rates");
-  const documentRates = engagementRates(sent as Engagement);
-  try {
-    return await updateEngagement(
-      engagementId,
-      (current) => {
-        const currentRates = engagementRates(current);
-        const mismatch =
-          currentRates.adultRate !== documentRates.adultRate ||
-          currentRates.juvenileRate !== documentRates.juvenileRate;
-        return {
-          ...current,
-          status:
-            current.status === "pending_review" && sent.status === "accepted"
-              ? "accepted"
-              : current.status,
-          acceptedAt: current.acceptedAt ?? sent.acceptedAt,
-          docusign: {
-            ...sent.docusign,
-            envelopeId: sent.docusign.envelopeId ?? current.docusign.envelopeId,
-          },
-          docusignSendStartedAt: sent.docusign.envelopeId ? null : current.docusignSendStartedAt,
-          adminSendFlag: mismatch
-            ? `The DocuSign document used adult ${documentRates.adultRate} and juvenile ${documentRates.juvenileRate}, but this deal now shows adult ${currentRates.adultRate} and juvenile ${currentRates.juvenileRate}.`
-            : current.adminSendFlag ?? null,
-        };
-      },
-      20,
-    );
-  } catch (error) {
-    console.error("[docusign] could not store the sent envelope", {
-      engagementId,
-      envelopeId: sent.docusign.envelopeId,
-      error,
-    });
-    try {
-      return await updateEngagement(engagementId, (current) => ({
-        ...current,
-        docusign: {
-          ...current.docusign,
-          envelopeId: sent.docusign.envelopeId ?? current.docusign.envelopeId,
-          status: sent.docusign.envelopeId ? sent.docusign.status : current.docusign.status,
-          sentAt: sent.docusign.sentAt ?? current.docusign.sentAt,
-        },
-        docusignSendStartedAt: null,
-        adminSendFlag:
-          "DocuSign sent an envelope, but saving it needed another try. Check the envelope id on this deal.",
-      }), 20);
-    } catch (retryError) {
-      console.error("[docusign] envelope id was not saved", {
-        engagementId,
-        envelopeId: sent.docusign.envelopeId,
-        error: retryError,
-      });
-      throw retryError;
-    }
-  }
+  const { persistDocuSignSendResult } = await import("@/lib/docusign-merge");
+  return persistDocuSignSendResult(engagementId, sent);
 }
 
 export async function requireAdmin() {
@@ -210,10 +155,9 @@ export async function reviewEngagement(
 
   let next;
   try {
-    next = applyReview(engagement, decision, note);
     // Persist Accept before DOCX populate + DocuSign so a Worker CPU limit or
     // DocuSign 400 does not roll status back to Pending.
-    await saveEngagement(next);
+    next = await updateEngagement(engagementId, (current) => applyReview(current, decision, note));
     await recordAdminEvent({
       engagementId,
       kind: "review",
@@ -240,11 +184,14 @@ export async function reviewEngagement(
   }
 
   if (decision === "accept") {
-    next = await persistReservationLetter(
+    const withLetter = await persistReservationLetter(
       next,
       next.status === "executed" ? "seller_sign" : "accept",
     );
-    await saveEngagement(next);
+    next = await updateEngagement(engagementId, (current) => ({
+      ...current,
+      reservationLetter: withLetter.reservationLetter,
+    }));
   }
 
   revalidatePath("/admin");
@@ -449,9 +396,9 @@ export async function overridePerGtRate(
   }
   const { adminOversightEnabled } = await import("@/lib/feature-flags");
   if (adminOversightEnabled()) {
-    const { termsAreLocked, AMENDMENT_NEEDED } = await import("@/lib/admin/lock");
+    const { termsAreLocked, termsLockMessage } = await import("@/lib/admin/lock");
     if (termsAreLocked(engagement)) {
-      return { error: AMENDMENT_NEEDED };
+      return { error: termsLockMessage(engagement) };
     }
   }
   const rate = Number(formData.get("perGtRate"));
@@ -492,7 +439,7 @@ export async function overridePerGtRate(
     const lock = adminOversightEnabled() ? await import("@/lib/admin/lock") : null;
     next = await updateEngagement(engagementId, (current) => {
       if (lock?.termsAreLocked(current)) {
-        throw new Error(lock.AMENDMENT_NEEDED);
+        throw new Error(lock.termsLockMessage(current));
       }
       return {
         ...current,

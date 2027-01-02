@@ -68,6 +68,7 @@ export function normalizeEngagement(raw: StoredEngagement): Engagement {
     archivedAt: raw.archivedAt ?? null,
     revision: Number.isInteger(raw.revision) ? Number(raw.revision) : 0,
     docusignSendStartedAt: raw.docusignSendStartedAt ?? null,
+    docusignSendToken: raw.docusignSendToken ?? null,
     adminSendFlag: raw.adminSendFlag ?? null,
   };
 }

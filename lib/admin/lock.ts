@@ -4,7 +4,10 @@ export const AMENDMENT_NEEDED =
   "DocuSign has already been sent. Rates and terms cannot be edited. An amendment is needed.";
 
 export const SEND_IN_PROGRESS =
-  "DocuSign is being sent. Rates and terms cannot be edited until that finishes.";
+  "DocuSign send in progress, try again in a minute";
+
+export const SEND_TAKEN_OVER =
+  "A DocuSign send finished after another send took over the deal. Check the envelope on this deal.";
 
 export const SEND_LOCK_MS = 10 * 60 * 1000;
 

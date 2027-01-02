@@ -114,6 +114,8 @@ export interface Engagement {
   revision?: number;
   /** Set while a DocuSign send is in progress. Stale after about 10 minutes. */
   docusignSendStartedAt?: string | null;
+  /** Unique token for the send that owns the in-progress marker. */
+  docusignSendToken?: string | null;
   /** Set when the sent document rates do not match the saved deal, or an envelope could not be stored. */
   adminSendFlag?: string | null;
 }

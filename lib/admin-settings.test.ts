@@ -41,7 +41,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { updateIntake } from "@/app/actions/engagements";
 import AdminSettingsPage from "@/app/admin/settings/page";
 import AdminSessionsPage from "@/app/admin/sessions/page";
-import { logoutAdmin } from "@/app/actions/admin";
+import { logoutAdmin, overridePerGtRate } from "@/app/actions/admin";
 import { ADMIN_COOKIE, createAdminSession, verifyAdminSession } from "./auth";
 import { publicIntakeFields, intakeSchema } from "./validation";
 import { applyEngagementRates } from "./admin/rate-snapshots";
@@ -56,7 +56,9 @@ import { capacityTotals, siteCapacityTotal } from "./admin/capacity";
 import { parseNotifyEmailList } from "./admin/emails";
 import { editEngagementDetails } from "./admin/edit-engagement";
 import { cancelOrCloseEngagement, unhideEngagement } from "./admin/lifecycle";
-import { AMENDMENT_NEEDED, termsAreLocked } from "./admin/lock";
+import { AMENDMENT_NEEDED, SEND_IN_PROGRESS, SEND_TAKEN_OVER, termsAreLocked } from "./admin/lock";
+import { clearDocuSignSendClaim } from "./docusign-send";
+import { persistDocuSignSendResult } from "./docusign-merge";
 import {
   decideRateProposal,
   firmCanSeeProposal,
@@ -389,7 +391,7 @@ describe("admin settings and changes", () => {
     });
     await expect(
       applyEngagementRates(engagement.id, { adultRate: 5000, juvenileRate: 2500 }, "proposal"),
-    ).rejects.toThrow(/being sent/);
+    ).rejects.toThrow("DocuSign send in progress, try again in a minute");
     const after = await getEngagement(engagement.id);
     expect(after?.intake.perGtRate).toBe(6000);
     expect(after?.intake.juvenileRate).toBe(3000);
@@ -428,6 +430,101 @@ describe("admin settings and changes", () => {
     expect(after?.adultRate).toBe(before?.adultRate);
     expect(after?.juvenileRate).toBe(before?.juvenileRate);
     expect((await getEngagement(engagement.id))?.intake.perGtRate).toBe(6000);
+  });
+
+  it("lets only the send owner clear the marker and warns if a later send took over", async () => {
+    const engagement = await seedEngagement();
+    await saveEngagement({
+      ...engagement,
+      docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: "owner-token",
+    });
+    await clearDocuSignSendClaim(engagement.id, "other-token");
+    expect((await getEngagement(engagement.id))?.docusignSendToken).toBe("owner-token");
+    await clearDocuSignSendClaim(engagement.id, "owner-token");
+    expect((await getEngagement(engagement.id))?.docusignSendToken).toBeNull();
+    expect((await getEngagement(engagement.id))?.docusignSendStartedAt).toBeNull();
+
+    await saveEngagement({
+      ...(await getEngagement(engagement.id))!,
+      docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: "new-token",
+    });
+    const late = applyDocuSignSent(engagement, "env-late", "sent", "stub");
+    await persistDocuSignSendResult(engagement.id, {
+      ...late,
+      docusignSendToken: "old-token",
+    });
+    const after = await getEngagement(engagement.id);
+    expect(after?.docusign.envelopeId).toBe("env-late");
+    expect(after?.adminSendFlag).toBe(SEND_TAKEN_OVER);
+    expect(after?.docusignSendToken).toBe("new-token");
+  });
+
+  it("tells admin to try again while a DocuSign send is in progress", async () => {
+    await signIn();
+    const engagement = await seedEngagement();
+    const firm = await addFirm({ name: "Send Lock Firm" });
+    const user = await addFirmUser({ firmId: firm.id, email: "sendlock@firm.example", name: "Lee" });
+    await assignEngagementFirm({ engagementId: engagement.id, firmId: firm.id });
+    const proposal = await proposeFirmRates({
+      email: user.email,
+      engagementId: engagement.id,
+      adultRate: 5400,
+      note: "Hold for send",
+    });
+    await saveEngagement({
+      ...(await getEngagement(engagement.id))!,
+      docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: "send-token",
+    });
+    await expect(
+      decideRateProposal({
+        proposalId: proposal.id,
+        decision: "approved",
+        reason: "Approve during send",
+      }),
+    ).rejects.toThrow(SEND_IN_PROGRESS);
+    const form = new FormData();
+    form.set("perGtRate", "5100");
+    const override = await overridePerGtRate(engagement.id, {}, form);
+    expect(override.error).toBe(SEND_IN_PROGRESS);
+    expect((await getEngagement(engagement.id))?.intake.perGtRate).toBe(6000);
+  });
+
+  it("blocks a buyer edit while a DocuSign send is in progress", async () => {
+    const created = await createEngagementRecord(intake);
+    await saveEngagement({
+      ...created,
+      docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: "buyer-send",
+    });
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      buyerLegalName: "Blocked Buyer LLC",
+      buyerAttention: intake.buyerAttention,
+      buyerTitle: intake.buyerTitle,
+      buyerEmail: intake.buyerEmail,
+      buyerStreet: intake.buyerStreet,
+      buyerCity: intake.buyerCity,
+      buyerState: intake.buyerState,
+      buyerPostalCode: intake.buyerPostalCode,
+      buyerPhone: intake.buyerPhone,
+      tortoiseCount: String(intake.tortoiseCount),
+      relocationCounty: intake.relocationCounty,
+      authorizedAgentName: intake.authorizedAgentName,
+      authorizedAgentCompany: intake.authorizedAgentCompany,
+      donorCompanyAffiliation: intake.donorCompanyAffiliation,
+      donorSiteName: intake.donorSiteName,
+      donorSiteDescription: intake.donorSiteDescription,
+      buyerWitnessName: intake.buyerWitnessName,
+      buyerWitnessEmail: intake.buyerWitnessEmail,
+    })) {
+      form.set(key, value);
+    }
+    const result = await updateIntake(created.id, {}, form);
+    expect(result.error).toBe(SEND_IN_PROGRESS);
+    expect((await getEngagement(created.id))?.intake.buyerLegalName).toBe(intake.buyerLegalName);
   });
 
   it("does not unlock a sent deal when a stale rate write races the envelope save", async () => {

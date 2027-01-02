@@ -18,6 +18,7 @@ import {
 import { persistExecutedAgreement } from "@/lib/executed-agreement";
 import { persistReservationLetter } from "@/lib/reservation-letter-persist";
 import { persistAndNotifyNewEngagement } from "@/lib/notify";
+import { SEND_IN_PROGRESS, sendInProgress } from "@/lib/admin/lock";
 import {
   createEngagementRecord,
   getEngagement,
@@ -122,17 +123,31 @@ export async function updateIntake(
     };
   }
 
-  await saveEngagement({
-    ...engagement,
-    intake: {
-      ...publicIntakeFields(parsed.data, {
-        adultRate: engagement.intake.perGtRate,
-        juvenileRate: engagement.intake.juvenileRate,
-      }),
-      perGtRate: engagement.intake.perGtRate,
-      juvenileRate: engagement.intake.juvenileRate,
-    },
-  });
+  try {
+    await updateEngagement(engagementId, (current) => {
+      if (!canCustomerEdit(current.status)) {
+        throw new EngagementError("This engagement can no longer be edited.");
+      }
+      if (sendInProgress(current)) {
+        throw new EngagementError(SEND_IN_PROGRESS);
+      }
+      return {
+        ...current,
+        intake: {
+          ...publicIntakeFields(parsed.data, {
+            adultRate: current.intake.perGtRate,
+            juvenileRate: current.intake.juvenileRate,
+          }),
+          perGtRate: current.intake.perGtRate,
+          juvenileRate: current.intake.juvenileRate,
+        },
+      };
+    });
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Unable to save this engagement.",
+    };
+  }
   revalidatePath(`/engagements/${engagementId}`);
   redirect(`/engagements/${engagementId}`);
 }
@@ -153,43 +168,22 @@ export async function submitEngagement(
   }
 
   try {
-    let next = applySubmit(engagement, method as SigningMethod);
     // Persist submit before populate + DocuSign so a Worker CPU limit or
     // DocuSign 400 does not roll the engagement back to Draft.
-    await saveEngagement(next);
+    let next = await updateEngagement(engagementId, (current) =>
+      applySubmit(current, method as SigningMethod),
+    );
     if (shouldSendDocuSignOnSubmit(next)) {
       try {
         next = await sendDocuSignForEngagement(next);
-        const { engagementRates } = await import("@/lib/agent/rates");
-        const documentRates = engagementRates(next);
-        next = await updateEngagement(engagementId, (current) => {
-          const currentRates = engagementRates(current);
-          const mismatch =
-            currentRates.adultRate !== documentRates.adultRate ||
-            currentRates.juvenileRate !== documentRates.juvenileRate;
-          return {
-            ...current,
-            docusign: {
-              ...next.docusign,
-              envelopeId: next.docusign.envelopeId ?? current.docusign.envelopeId,
-            },
-            status: current.status === "pending_review" && next.status === "accepted" ? "accepted" : current.status,
-            acceptedAt: current.acceptedAt ?? next.acceptedAt,
-            docusignSendStartedAt: null,
-            adminSendFlag: mismatch
-              ? `The DocuSign document used adult ${documentRates.adultRate} and juvenile ${documentRates.juvenileRate}, but this deal now shows adult ${currentRates.adultRate} and juvenile ${currentRates.juvenileRate}.`
-              : current.adminSendFlag ?? null,
-          };
-        }, 20);
+        const { persistDocuSignSendResult } = await import("@/lib/docusign-merge");
+        next = await persistDocuSignSendResult(engagementId, next);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Unable to send DocuSign envelope.";
         const failed = recordDocuSignSendFailure(next, message, "intake_submit");
-        next = await updateEngagement(engagementId, (current) => ({
-          ...current,
-          docusign: failed.docusign,
-          docusignSendStartedAt: null,
-        }), 20);
+        const { persistDocuSignSendResult } = await import("@/lib/docusign-merge");
+        next = await persistDocuSignSendResult(engagementId, failed);
       }
     }
   } catch (error) {

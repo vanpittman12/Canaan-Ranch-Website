@@ -210,6 +210,8 @@ describe("intake submit DocuSign send", () => {
       submitSrc.indexOf("next = await sendDocuSignForEngagement(next)"),
     );
     expect(submitSrc).toContain("intake_submit");
+    expect(submitSrc).toContain("persistDocuSignSendResult");
+    expect(adminSrc).toContain("persistDocuSignSendResult");
     expect(adminSrc).toContain("shouldSendDocuSignOnSubmit");
     expect(adminSrc).toContain("resendDocuSign");
     expect(adminSrc).toContain("Persist Accept before DOCX populate");

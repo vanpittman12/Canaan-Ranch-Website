@@ -2,7 +2,7 @@ import { requireFirmEngagement, requireFirmUser, FirmError } from "../agent/firm
 import { adminOversightEnabled, firmsEnabled } from "../feature-flags";
 import { getEngagement } from "../store";
 import { recordAdminEvent } from "./events";
-import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
+import { termsAreLocked, termsLockMessage } from "./lock";
 import { applyEngagementRates } from "./rate-snapshots";
 import { getAdminSettingsStore } from "./settings-store";
 import { parseTortoiseRate } from "./rate-limits";
@@ -35,7 +35,7 @@ export async function proposeFirmRates(input: {
   requireOversightAndFirms();
   const { user, firm, engagement } = await requireFirmEngagement(input.email, input.engagementId);
   if (termsAreLocked(engagement)) {
-    throw new Error(AMENDMENT_NEEDED);
+    throw new Error(termsLockMessage(engagement));
   }
   const adultRate = parseOptionalRate(input.adultRate, "adult rate");
   const juvenileRate = parseOptionalRate(input.juvenileRate, "juvenile rate");
@@ -110,13 +110,13 @@ export async function decideRateProposal(input: {
     throw new Error("Engagement not found.");
   }
   if (input.decision === "approved" && termsAreLocked(engagement)) {
-    throw new Error(AMENDMENT_NEEDED);
+    throw new Error(termsLockMessage(engagement));
   }
   const actor = input.actor ?? "Van";
   if (input.decision === "approved") {
     const fresh = (await getEngagement(proposal.engagementId)) ?? engagement;
     if (termsAreLocked(fresh)) {
-      throw new Error(AMENDMENT_NEEDED);
+      throw new Error(termsLockMessage(fresh));
     }
     const { engagementRates } = await import("../agent/rates");
     const current = engagementRates(fresh);

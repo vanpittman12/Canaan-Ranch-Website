@@ -1,7 +1,7 @@
 import { applyMarkDeclined, EngagementError } from "../engagement";
 import { getEngagement, saveEngagement } from "../store";
 import { recordAdminEvent } from "./events";
-import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
+import { termsAreLocked, termsLockMessage } from "./lock";
 import { getAdminSettingsStore } from "./settings-store";
 import type { EngagementLifecycle, LifecycleKind } from "./settings-types";
 import { adminOversightEnabled } from "../feature-flags";
@@ -103,6 +103,6 @@ export async function unhideEngagement(engagementId: string, actor = "Van") {
 
 export function assertTermsEditable(engagement: Parameters<typeof termsAreLocked>[0]) {
   if (termsAreLocked(engagement)) {
-    throw new Error(AMENDMENT_NEEDED);
+    throw new Error(termsLockMessage(engagement));
   }
 }

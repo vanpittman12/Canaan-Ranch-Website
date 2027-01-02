@@ -45,6 +45,7 @@ export function createEmptyEngagement(intake: IntakeFields): Engagement {
     archivedAt: null,
     revision: 1,
     docusignSendStartedAt: null,
+    docusignSendToken: null,
     adminSendFlag: null,
   };
 }

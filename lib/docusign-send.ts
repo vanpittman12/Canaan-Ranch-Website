@@ -45,10 +45,19 @@ export function recordDocuSignSendFailure(
   };
 }
 
+function newSendToken() {
+  return crypto.randomUUID();
+}
+
 async function claimDocuSignSend(engagement: Engagement) {
+  const token = newSendToken();
   const existing = await getEngagement(engagement.id);
   if (!existing) {
-    return engagement;
+    return {
+      ...engagement,
+      docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: token,
+    };
   }
   return updateEngagement(engagement.id, (current) => {
     if (current.docusign.envelopeId) {
@@ -60,19 +69,26 @@ async function claimDocuSignSend(engagement: Engagement) {
     return {
       ...current,
       docusignSendStartedAt: new Date().toISOString(),
+      docusignSendToken: token,
     };
   });
 }
 
-export async function clearDocuSignSendClaim(engagementId: string) {
+export async function clearDocuSignSendClaim(engagementId: string, token?: string | null) {
   const existing = await getEngagement(engagementId);
-  if (!existing) {
+  if (!existing || !token) {
     return;
   }
-  await updateEngagement(engagementId, (current) => ({
-    ...current,
-    docusignSendStartedAt: current.docusign.envelopeId ? current.docusignSendStartedAt : null,
-  }));
+  await updateEngagement(engagementId, (current) => {
+    if (current.docusignSendToken !== token) {
+      return current;
+    }
+    return {
+      ...current,
+      docusignSendStartedAt: current.docusign.envelopeId ? current.docusignSendStartedAt : null,
+      docusignSendToken: current.docusign.envelopeId ? current.docusignSendToken : null,
+    };
+  });
 }
 
 export async function sendDocuSignForEngagement(
@@ -105,9 +121,10 @@ export async function sendDocuSignForEngagement(
     return {
       ...sentEngagement,
       docusignSendStartedAt: claimed.docusignSendStartedAt,
+      docusignSendToken: claimed.docusignSendToken,
     };
   } catch (error) {
-    await clearDocuSignSendClaim(claimed.id);
+    await clearDocuSignSendClaim(claimed.id, claimed.docusignSendToken);
     throw error;
   }
 }
