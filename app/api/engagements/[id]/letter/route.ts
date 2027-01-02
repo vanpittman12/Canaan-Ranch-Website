@@ -22,6 +22,9 @@ export async function GET(
   });
   const session = await readAgentSession(jar.get(AGENT_COOKIE)?.value);
   const firmAllowed = session ? await firmCanDownloadLetter(session.email, id) : false;
+  if (!adminOrToken && session && !firmAllowed) {
+    return new Response("Reservation letter is not available.", { status: 404 });
+  }
   if (!adminOrToken && !firmAllowed) {
     return new Response("Authentication required.", { status: 401 });
   }

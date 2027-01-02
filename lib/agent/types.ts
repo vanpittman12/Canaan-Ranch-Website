@@ -34,6 +34,13 @@ export type EngagementFirmAssignment = {
   assignedBy: string | null;
 };
 
+export type EngagementFirmSuggestion = {
+  engagementId: string;
+  firmId: string;
+  reason: string;
+  createdAt: string;
+};
+
 export type FirmAssignmentAudit = {
   id: string;
   engagementId: string;

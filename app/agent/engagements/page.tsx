@@ -6,6 +6,7 @@ import { SiteHeader } from "@/components/site-header";
 import { listFirmEngagementViews } from "@/lib/agent/firms";
 import { firmsEnabled } from "@/lib/feature-flags";
 import { formatUsd } from "@/lib/money";
+import { STATUS_LABELS } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +46,8 @@ export default async function FirmEngagementsPage() {
             <li key={row.engagementId} className="surface-card">
               <p className="text-sm text-muted">{row.reference}</p>
               <h2 className="type-h2 mt-1 text-forest">{row.buyerName}</h2>
-              <p className="mt-2 text-sm text-muted">Reserved capacity: {row.reservedCapacity}</p>
+              <p className="mt-2 text-sm text-muted">Status: {STATUS_LABELS[row.status]}</p>
+              <p className="text-sm text-muted">Reserved capacity: {row.reservedCapacity}</p>
               <p className="text-sm text-muted">Adult rate: {formatUsd(row.adultRate)}</p>
               <p className="text-sm text-muted">Juvenile rate: {formatUsd(row.juvenileRate)}</p>
               <p className="text-sm text-muted">Estimated total: {formatUsd(row.estimatedTotal)}</p>

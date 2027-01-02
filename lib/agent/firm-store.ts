@@ -5,11 +5,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveStorageAdapter } from "../storage/resolve";
+import { firmsEnabled } from "../feature-flags";
 import { AGENT_FIRMS_SCHEMA } from "./schema";
 import type {
   CommissionAuditRecord,
   CommissionPayoutRecord,
   EngagementFirmAssignment,
+  EngagementFirmSuggestion,
   FirmAssignmentAudit,
   FirmRecord,
   LetterIssueRecord,
@@ -34,16 +36,27 @@ export type FirmStore = {
   listAssignmentsForFirm(firmId: string): Promise<EngagementFirmAssignment[]>;
   listAssignments(): Promise<EngagementFirmAssignment[]>;
   saveAssignment(row: EngagementFirmAssignment): Promise<void>;
+  getSuggestion(engagementId: string): Promise<EngagementFirmSuggestion | null>;
+  listSuggestions(): Promise<EngagementFirmSuggestion[]>;
+  saveSuggestion(row: EngagementFirmSuggestion): Promise<void>;
   addAssignmentAudit(row: FirmAssignmentAudit): Promise<void>;
   listAssignmentAudit(engagementId: string): Promise<FirmAssignmentAudit[]>;
+  getMigrationState(): Promise<string | null>;
+  saveMigrationState(migratedAt: string): Promise<void>;
   getLetterIssue(engagementId: string): Promise<LetterIssueRecord | null>;
   listIssuedEngagementIds(): Promise<string[]>;
-  claimLetterIssue(engagementId: string, owner: string, now: number, ttlMs: number): Promise<"claimed" | "issued" | "busy">;
+  listOpenLetterClaims(): Promise<LetterIssueRecord[]>;
+  claimLetterIssue(engagementId: string, owner: string, now: number): Promise<"claimed" | "issued" | "busy">;
+  takeOverLetterClaim(engagementId: string, owner: string, now: number): Promise<"claimed" | "issued" | "busy">;
   completeLetterIssue(
     engagementId: string,
     owner: string,
     issue: Omit<LetterIssueRecord, "claimOwner" | "claimUntil" | "engagementId">,
   ): Promise<boolean>;
+  markLetterIssued(
+    engagementId: string,
+    issue: Omit<LetterIssueRecord, "claimOwner" | "claimUntil" | "engagementId">,
+  ): Promise<void>;
   releaseLetterClaim(engagementId: string, owner: string): Promise<void>;
   getOverride(engagementId: string): Promise<string | null>;
   saveOverride(engagementId: string, percent: string | null, updatedAt: string): Promise<void>;
@@ -57,22 +70,26 @@ export type FirmStore = {
 type MemoryData = {
   firms: FirmRecord[];
   assignments: EngagementFirmAssignment[];
+  suggestions: EngagementFirmSuggestion[];
   assignmentAudit: FirmAssignmentAudit[];
   issues: LetterIssueRecord[];
   overrides: Array<{ engagementId: string; percent: string | null; updatedAt: string }>;
   commissionAudit: CommissionAuditRecord[];
   payouts: CommissionPayoutRecord[];
+  migratedAt: string | null;
 };
 
 function emptyMemory(): MemoryData {
   return {
     firms: [],
     assignments: [],
+    suggestions: [],
     assignmentAudit: [],
     issues: [],
     overrides: [],
     commissionAudit: [],
     payouts: [],
+    migratedAt: null,
   };
 }
 
@@ -103,6 +120,8 @@ async function loadMemoryFromDisk() {
   try {
     const raw = await readFile(dataPath(), "utf8");
     memory = { ...emptyMemory(), ...(JSON.parse(raw) as MemoryData) };
+    memory.suggestions = memory.suggestions ?? [];
+    memory.migratedAt = memory.migratedAt ?? null;
   } catch {
     /* first run */
   }
@@ -166,6 +185,32 @@ export function createMemoryFirmStore(): FirmStore {
         await saveMemoryToDisk();
       });
     },
+    async getSuggestion(engagementId) {
+      return memory.suggestions.find((row) => row.engagementId === engagementId) ?? null;
+    },
+    async listSuggestions() {
+      return [...memory.suggestions];
+    },
+    async saveSuggestion(row) {
+      await withMemoryLock(async () => {
+        const index = memory.suggestions.findIndex((item) => item.engagementId === row.engagementId);
+        if (index === -1) {
+          memory.suggestions.push({ ...row });
+        } else {
+          memory.suggestions[index] = { ...row };
+        }
+        await saveMemoryToDisk();
+      });
+    },
+    async getMigrationState() {
+      return memory.migratedAt;
+    },
+    async saveMigrationState(migratedAt) {
+      await withMemoryLock(async () => {
+        memory.migratedAt = migratedAt;
+        await saveMemoryToDisk();
+      });
+    },
     async addAssignmentAudit(row) {
       await withMemoryLock(async () => {
         memory.assignmentAudit.push({ ...row });
@@ -181,7 +226,10 @@ export function createMemoryFirmStore(): FirmStore {
     async listIssuedEngagementIds() {
       return memory.issues.filter((row) => row.issuedAt).map((row) => row.engagementId);
     },
-    async claimLetterIssue(engagementId, owner, now, ttlMs) {
+    async listOpenLetterClaims() {
+      return memory.issues.filter((row) => row.claimOwner && !row.issuedAt);
+    },
+    async claimLetterIssue(engagementId, owner, now) {
       return withMemoryLock(async () => {
         let row = memory.issues.find((item) => item.engagementId === engagementId);
         if (!row) {
@@ -192,7 +240,7 @@ export function createMemoryFirmStore(): FirmStore {
             issuedById: null,
             issuedByLabel: null,
             claimOwner: owner,
-            claimUntil: now + ttlMs,
+            claimUntil: now,
           };
           memory.issues.push(row);
           await saveMemoryToDisk();
@@ -201,13 +249,63 @@ export function createMemoryFirmStore(): FirmStore {
         if (row.issuedAt) {
           return "issued";
         }
-        if (row.claimOwner && row.claimUntil && row.claimUntil > now && row.claimOwner !== owner) {
+        if (row.claimOwner && row.claimOwner !== owner) {
           return "busy";
         }
         row.claimOwner = owner;
-        row.claimUntil = now + ttlMs;
+        row.claimUntil = row.claimUntil ?? now;
         await saveMemoryToDisk();
         return "claimed";
+      });
+    },
+    async takeOverLetterClaim(engagementId, owner, now) {
+      return withMemoryLock(async () => {
+        const row = memory.issues.find((item) => item.engagementId === engagementId);
+        if (!row) {
+          memory.issues.push({
+            engagementId,
+            issuedAt: null,
+            issuedByKind: null,
+            issuedById: null,
+            issuedByLabel: null,
+            claimOwner: owner,
+            claimUntil: now,
+          });
+          await saveMemoryToDisk();
+          return "claimed";
+        }
+        if (row.issuedAt) {
+          return "issued";
+        }
+        row.claimOwner = owner;
+        row.claimUntil = now;
+        await saveMemoryToDisk();
+        return "claimed";
+      });
+    },
+    async markLetterIssued(engagementId, issue) {
+      await withMemoryLock(async () => {
+        let row = memory.issues.find((item) => item.engagementId === engagementId);
+        if (!row) {
+          row = {
+            engagementId,
+            issuedAt: issue.issuedAt,
+            issuedByKind: issue.issuedByKind,
+            issuedById: issue.issuedById,
+            issuedByLabel: issue.issuedByLabel,
+            claimOwner: null,
+            claimUntil: null,
+          };
+          memory.issues.push(row);
+        } else if (!row.issuedAt) {
+          row.issuedAt = issue.issuedAt;
+          row.issuedByKind = issue.issuedByKind;
+          row.issuedById = issue.issuedById;
+          row.issuedByLabel = issue.issuedByLabel;
+          row.claimOwner = null;
+          row.claimUntil = null;
+        }
+        await saveMemoryToDisk();
       });
     },
     async completeLetterIssue(engagementId, owner, issue) {
@@ -315,10 +413,8 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
     if (d1SchemaReady.has(db)) {
       return;
     }
-    try {
-      await db.prepare(`ALTER TABLE agents ADD COLUMN firm_id TEXT`).run();
-    } catch {
-      // Column already exists.
+    if (!firmsEnabled()) {
+      return;
     }
     await db.batch(AGENT_FIRMS_SCHEMA.map((sql) => db.prepare(sql)));
     d1SchemaReady.add(db);
@@ -414,6 +510,58 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
         .bind(row.engagementId, row.firmId, row.assignedAt, row.assignedBy)
         .run();
     },
+    async getSuggestion(engagementId) {
+      await ensure();
+      const row = await db
+        .prepare(`SELECT * FROM engagement_firm_suggestions WHERE engagement_id = ?`)
+        .bind(engagementId)
+        .first();
+      if (!row) {
+        return null;
+      }
+      return {
+        engagementId,
+        firmId: String(row.firm_id),
+        reason: String(row.reason),
+        createdAt: String(row.created_at),
+      };
+    },
+    async listSuggestions() {
+      await ensure();
+      const { results } = await db.prepare(`SELECT * FROM engagement_firm_suggestions`).all();
+      return results.map((row) => ({
+        engagementId: String(row.engagement_id),
+        firmId: String(row.firm_id),
+        reason: String(row.reason),
+        createdAt: String(row.created_at),
+      }));
+    },
+    async saveSuggestion(row) {
+      await ensure();
+      await db
+        .prepare(
+          `INSERT INTO engagement_firm_suggestions (engagement_id, firm_id, reason, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(engagement_id) DO UPDATE SET firm_id=excluded.firm_id, reason=excluded.reason, created_at=excluded.created_at`,
+        )
+        .bind(row.engagementId, row.firmId, row.reason, row.createdAt)
+        .run();
+    },
+    async getMigrationState() {
+      await ensure();
+      const row = await db.prepare(`SELECT agents_migrated_at FROM firm_migration_state WHERE id = 1`).first();
+      return row?.agents_migrated_at ? String(row.agents_migrated_at) : null;
+    },
+    async saveMigrationState(migratedAt) {
+      await ensure();
+      await db
+        .prepare(
+          `INSERT INTO firm_migration_state (id, agents_migrated_at) VALUES (1, ?)
+           ON CONFLICT(id) DO UPDATE SET agents_migrated_at=excluded.agents_migrated_at`,
+        )
+        .bind(migratedAt)
+        .run();
+    },
     async addAssignmentAudit(row) {
       await ensure();
       await db
@@ -463,7 +611,21 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
         .all();
       return results.map((row) => String(row.engagement_id));
     },
-    async claimLetterIssue(engagementId, owner, now, ttlMs) {
+    async listOpenLetterClaims() {
+      await ensure();
+      const { results } = await db
+        .prepare(`SELECT * FROM reservation_letter_issues WHERE claim_owner IS NOT NULL AND issued_at IS NULL`)
+        .all();
+      const rows: LetterIssueRecord[] = [];
+      for (const row of results) {
+        const issue = await this.getLetterIssue(String(row.engagement_id));
+        if (issue) {
+          rows.push(issue);
+        }
+      }
+      return rows;
+    },
+    async claimLetterIssue(engagementId, owner, now) {
       await ensure();
       const inserted = await db
         .prepare(
@@ -471,7 +633,7 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
             (engagement_id, issued_at, issued_by_kind, issued_by_id, issued_by_label, claim_owner, claim_until)
            VALUES (?, NULL, NULL, NULL, NULL, ?, ?)`,
         )
-        .bind(engagementId, owner, now + ttlMs)
+        .bind(engagementId, owner, now)
         .run();
       if ((inserted.meta?.changes ?? 0) > 0) {
         return "claimed";
@@ -480,19 +642,57 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
       if (current?.issuedAt) {
         return "issued";
       }
+      if (current?.claimOwner && current.claimOwner !== owner) {
+        return "busy";
+      }
       const taken = await db
         .prepare(
-          `UPDATE reservation_letter_issues SET claim_owner = ?, claim_until = ?
-           WHERE engagement_id = ? AND issued_at IS NULL
-             AND (claim_until IS NULL OR claim_until <= ? OR claim_owner = ?)`,
+          `UPDATE reservation_letter_issues SET claim_owner = ?, claim_until = COALESCE(claim_until, ?)
+           WHERE engagement_id = ? AND issued_at IS NULL AND (claim_owner IS NULL OR claim_owner = ?)`,
         )
-        .bind(owner, now + ttlMs, engagementId, now, owner)
+        .bind(owner, now, engagementId, owner)
         .run();
       if ((taken.meta?.changes ?? 0) > 0) {
         return "claimed";
       }
       const again = await this.getLetterIssue(engagementId);
       return again?.issuedAt ? "issued" : "busy";
+    },
+    async takeOverLetterClaim(engagementId, owner, now) {
+      await ensure();
+      const current = await this.getLetterIssue(engagementId);
+      if (current?.issuedAt) {
+        return "issued";
+      }
+      await db
+        .prepare(
+          `INSERT INTO reservation_letter_issues
+            (engagement_id, issued_at, issued_by_kind, issued_by_id, issued_by_label, claim_owner, claim_until)
+           VALUES (?, NULL, NULL, NULL, NULL, ?, ?)
+           ON CONFLICT(engagement_id) DO UPDATE SET claim_owner=excluded.claim_owner, claim_until=excluded.claim_until
+           WHERE reservation_letter_issues.issued_at IS NULL`,
+        )
+        .bind(engagementId, owner, now)
+        .run();
+      const again = await this.getLetterIssue(engagementId);
+      return again?.issuedAt ? "issued" : "claimed";
+    },
+    async markLetterIssued(engagementId, issue) {
+      await ensure();
+      await db
+        .prepare(
+          `INSERT INTO reservation_letter_issues
+            (engagement_id, issued_at, issued_by_kind, issued_by_id, issued_by_label, claim_owner, claim_until)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL)
+           ON CONFLICT(engagement_id) DO UPDATE SET
+             issued_at=COALESCE(reservation_letter_issues.issued_at, excluded.issued_at),
+             issued_by_kind=COALESCE(reservation_letter_issues.issued_by_kind, excluded.issued_by_kind),
+             issued_by_id=COALESCE(reservation_letter_issues.issued_by_id, excluded.issued_by_id),
+             issued_by_label=COALESCE(reservation_letter_issues.issued_by_label, excluded.issued_by_label),
+             claim_owner=NULL, claim_until=NULL`,
+        )
+        .bind(engagementId, issue.issuedAt, issue.issuedByKind, issue.issuedById, issue.issuedByLabel)
+        .run();
     },
     async completeLetterIssue(engagementId, owner, issue) {
       await ensure();

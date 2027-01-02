@@ -5,7 +5,8 @@ import { addAdminFirm } from "@/app/actions/firms-admin";
 import { requireAdmin } from "@/app/actions/admin";
 import { FirmAdminForm } from "@/components/firm-admin-form";
 import { SiteHeader } from "@/components/site-header";
-import { migrateAgentsIntoFirms } from "@/lib/agent/firms";
+import { confirmAdminSuggestedFirm } from "@/app/actions/firms-admin";
+import { listEngagementsNeedingFirm, migrateAgentsIntoFirms } from "@/lib/agent/firms";
 import { getFirmStore } from "@/lib/agent/firm-store";
 import { getAgentStore } from "@/lib/agent/store";
 import { firmsEnabled } from "@/lib/feature-flags";
@@ -24,6 +25,7 @@ export default async function AdminFirmsPage() {
   await migrateAgentsIntoFirms();
   const firms = await (await getFirmStore()).listFirms();
   const users = await (await getAgentStore()).listAgents();
+  const needingFirm = await listEngagementsNeedingFirm();
 
   return (
     <div className="min-h-screen bg-paper">
@@ -61,6 +63,37 @@ export default async function AdminFirmsPage() {
             Add firm
           </button>
         </FirmAdminForm>
+
+        {needingFirm.length > 0 ? (
+          <section className="surface-card mt-6">
+            <h2 className="type-h2 text-forest">Needs firm</h2>
+            <p className="mt-2 text-sm text-muted">
+              These engagements are not assigned yet. A suggestion is only a hint until you confirm it.
+            </p>
+            <ul className="mt-3 space-y-3 text-sm">
+              {needingFirm.map(({ engagement, suggestion }) => (
+                <li key={engagement.id}>
+                  <Link className="text-forest underline" href={`/admin/engagements/${engagement.id}`}>
+                    {engagement.reference} · {engagement.intake.buyerLegalName}
+                  </Link>
+                  {suggestion ? (
+                    <>
+                      {" "}
+                      · suggested {suggestion.firm.name}. {suggestion.reason}{" "}
+                      <form action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-2">
+                        <button className="btn-secondary" type="submit">
+                          Confirm suggested firm
+                        </button>
+                      </form>
+                    </>
+                  ) : (
+                    " · no suggestion yet"
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <ul className="mt-6 space-y-4">
           {firms.map((firm) => (

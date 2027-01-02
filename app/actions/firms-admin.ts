@@ -9,6 +9,8 @@ import {
   addFirm,
   addFirmUser,
   assignEngagementFirm,
+  checkAndRetryLetterIssue,
+  confirmSuggestedFirm,
   deactivateFirm,
   issueReservationLetter,
   moveFirmUser,
@@ -207,6 +209,21 @@ export async function recordAdminCommissionPayout(
   }
   revalidatePath(`/admin/firms/${firmId}`);
   redirect(`/admin/firms/${firmId}`);
+}
+
+export async function confirmAdminSuggestedFirm(engagementId: string) {
+  await requireAdmin();
+  requireFirms();
+  await confirmSuggestedFirm(engagementId);
+  revalidatePath(`/admin/engagements/${engagementId}`);
+  revalidatePath("/admin/firms");
+}
+
+export async function retryAdminStuckLetter(engagementId: string) {
+  await requireAdmin();
+  requireFirms();
+  await checkAndRetryLetterIssue({ engagementId, actorLabel: "Canaan Preserve" });
+  revalidatePath(`/admin/engagements/${engagementId}`);
 }
 
 export async function issueAdminReservationLetter(engagementId: string) {

@@ -55,8 +55,11 @@ import {
   assignEngagementFirm,
   deactivateFirm,
   effectiveCommissionRateForEngagement,
+  checkAndRetryLetterIssue,
+  confirmSuggestedFirm,
   issueReservationLetter,
   letterIssuedCapacity,
+  letterSendMayBeStuck,
   loadFirmEngagementView,
   migrateAgentsIntoFirms,
   recordCommissionPayout,
@@ -64,6 +67,9 @@ import {
   setEngagementCommissionOverride,
   updateFirm,
 } from "./agent/firms";
+import { persistReservationLetter } from "./reservation-letter-persist";
+import { createD1AgentStore } from "./agent/store";
+import { AGENT_FIRMS_SCHEMA } from "./agent/schema";
 import { resetAgentStoreForTests, getAgentStore } from "./agent/store";
 import {
   AGENT_COOKIE,
@@ -209,6 +215,7 @@ describe("agent firms", () => {
     await signIn(userA.email);
     const listHtml = renderToStaticMarkup(await FirmEngagementsPage());
     expect(listHtml).toContain("Alpha Buyer LLC");
+    expect(listHtml).toContain("Status: Executed");
     expect(listHtml).toContain("$6,000");
     expect(listHtml).toContain("$3,000");
     expect(listHtml).not.toContain("Beta Buyer LLC");
@@ -251,7 +258,7 @@ describe("agent firms", () => {
     const letterB = await downloadLetter(new Request(`http://localhost/api/engagements/${engagementB!.id}/letter`), {
       params: Promise.resolve({ id: engagementB!.id }),
     });
-    expect(letterB.status).toBe(401);
+    expect([403, 404]).toContain(letterB.status);
 
     const viewA = await loadFirmEngagementView(userA.email, engagementA!.id);
     expect(viewA.adultRate).toBe(6000);
@@ -453,6 +460,78 @@ describe("agent firms", () => {
     expect(movedA?.firmId).not.toBe(movedB?.firmId);
     expect((await firms.getFirm(movedA!.firmId!))?.needsReview).toBe(true);
     expect((await firms.getAssignment(engagement!.id))?.firmId ?? null).toBeNull();
+    expect(await firms.listAssignmentAudit(engagement!.id)).toEqual([]);
+  });
+
+  it("records a suggestion for a one-firm engagement and never assigns it during migration", async () => {
+    process.env.FIRMS_ENABLED = "false";
+    const engagement = await seedEngagement("Solo Buyer LLC", "solo@buyer.example");
+    const agent = await addAgent({ name: "Solo Agent", email: "solo-migrate@example.com" });
+    await addPermit({ engagementId: engagement!.id, permitNumber: "GT-SOLO", agentId: agent.id });
+    process.env.FIRMS_ENABLED = "true";
+    await migrateAgentsIntoFirms();
+    const firms = await getFirmStore();
+    expect((await firms.getAssignment(engagement!.id))?.firmId ?? null).toBeNull();
+    const suggestion = await firms.getSuggestion(engagement!.id);
+    expect(suggestion?.firmId).toBe((await (await getAgentStore()).getAgent(agent.id))?.firmId);
+    expect(suggestion?.reason).toMatch(/login now in this firm/);
+    await confirmSuggestedFirm(engagement!.id);
+    expect((await firms.getAssignment(engagement!.id))?.firmId).toBe(suggestion?.firmId);
+  });
+
+  it("lets a #82 agent sign in after firms turn on, before any admin page runs migration", async () => {
+    process.env.FIRMS_ENABLED = "false";
+    const agent = await addAgent({ name: "Casey Nguyen", email: "casey-signin@example.com" });
+    expect(agent.firmId).toBeNull();
+    process.env.FIRMS_ENABLED = "true";
+    const link = await requestAgentSignInLink(agent.email, undefined, { send: false });
+    expect(link.token).toBeTruthy();
+    const session = await consumeLoginToken(link.token!);
+    const live = await readAgentSession(session.sessionToken);
+    expect(live?.email).toBe(agent.email);
+    expect(live?.permits).toEqual([]);
+    const moved = await (await getAgentStore()).getAgent(agent.id);
+    expect(moved?.firmId).toBeTruthy();
+    expect((await (await getFirmStore()).getFirm(moved!.firmId!))?.needsReview).toBe(true);
+  });
+
+  it("blocks a firm user from downloading an awaiting_send letter", async () => {
+    const engagement = await seedEngagement("Draft Letter LLC", "draft-letter@buyer.example", "accepted");
+    const firm = await addFirm({ name: "Draft Letter Firm" });
+    const user = await addFirmUser({ firmId: firm.id, name: "Dana", email: "dana-letter@example.com" });
+    await assignEngagementFirm({ engagementId: engagement!.id, firmId: firm.id });
+    const drafted = await persistReservationLetter(engagement!, "accept");
+    await saveEngagement(drafted);
+    expect(drafted.reservationLetter.status).toBe("awaiting_send");
+    expect(drafted.reservationLetter.storedName).toBeTruthy();
+    await signIn(user.email);
+    const blocked = await downloadLetter(new Request(`http://localhost/api/engagements/${engagement!.id}/letter`), {
+      params: Promise.resolve({ id: engagement!.id }),
+    });
+    expect([403, 404]).toContain(blocked.status);
+  });
+
+  it("keeps a letter claim until send finishes and lets only admin check a stuck send", async () => {
+    const engagement = await seedEngagement("Stuck Letter LLC", "stuck-letter@buyer.example", "executed");
+    const firm = await addFirm({ name: "Stuck Firm" });
+    const user = await addFirmUser({ firmId: firm.id, name: "Stu", email: "stu-letter@example.com" });
+    await assignEngagementFirm({ engagementId: engagement!.id, firmId: firm.id });
+    const store = await getFirmStore();
+    const claimed = await store.claimLetterIssue(engagement!.id, "owner-1", Date.now() - 11 * 60 * 1000);
+    expect(claimed).toBe("claimed");
+    expect(await store.claimLetterIssue(engagement!.id, "owner-2", Date.now())).toBe("busy");
+    expect(await letterSendMayBeStuck(engagement!.id, store)).toBe(true);
+    await expect(
+      issueReservationLetter({
+        engagementId: engagement!.id,
+        actorKind: "firm",
+        actorLabel: user.name,
+        firmEmail: user.email,
+      }),
+    ).rejects.toThrow(/already being issued/);
+    const retried = await checkAndRetryLetterIssue({ engagementId: engagement!.id });
+    expect(retried.retried).toBe(true);
+    expect((await store.getLetterIssue(engagement!.id))?.issuedAt).toBeTruthy();
   });
 
   it("keeps commission, payouts, and firm admin pages closed to firm users", async () => {
@@ -510,10 +589,11 @@ describe("agent firms", () => {
     expect(live?.permits.map((row) => row.id)).toEqual([permit.id]);
   });
 
-  it("applies migration 0007 before or after the runtime schema", async () => {
+  it("applies migration 0007 in every order and on a re-run", async () => {
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require("node:sqlite") as {
       DatabaseSync: new (path: string) => {
+        exec(sql: string): void;
         prepare(sql: string): {
           get(...args: unknown[]): Record<string, unknown> | undefined;
           all(...args: unknown[]): Record<string, unknown>[];
@@ -521,28 +601,114 @@ describe("agent firms", () => {
         };
       };
     };
-    const db = new DatabaseSync(":memory:");
-    db.prepare(
-      `CREATE TABLE agents (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, email_normalized TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL, invited_at TEXT, deactivated_at TEXT, created_at TEXT NOT NULL
-      )`,
-    ).run();
-    const migration = readFileSync("migrations/0007_agent_firms.sql", "utf8");
-    for (const sql of migration
-      .split(";")
-      .map((part) => part.replace(/--.*$/gm, "").trim())
-      .filter(Boolean)) {
-      db.prepare(sql).run();
+
+    function applySqlFile(db: InstanceType<typeof DatabaseSync>, file: string) {
+      const sql = readFileSync(file, "utf8");
+      for (const statement of sql
+        .split(";")
+        .map((part) => part.replace(/--.*$/gm, "").trim())
+        .filter(Boolean)) {
+        db.prepare(statement).run();
+      }
     }
-    const columns = db.prepare(`PRAGMA table_info(agents)`).all() as Array<{ name: string }>;
-    expect(columns.some((column) => column.name === "firm_id")).toBe(true);
-    db.prepare(
-      `INSERT INTO firms (id, name, status, needs_review, commission_percent, created_at, updated_at)
-       VALUES ('f1', 'Runtime Firm', 'active', 0, '7.00', '2026-01-01', '2026-01-01')`,
-    ).run();
-    expect((db.prepare(`SELECT commission_percent FROM firms WHERE id = 'f1'`).get() as { commission_percent: string }).commission_percent).toBe(
-      "7.00",
-    );
+
+    function sqliteD1(db: InstanceType<typeof DatabaseSync>) {
+      type Stmt = {
+        bind(...values: unknown[]): Stmt;
+        first<T>(): Promise<T | null>;
+        all<T>(): Promise<{ results: T[] }>;
+        run(): Promise<{ meta?: { changes?: number } }>;
+      };
+      const make = (sql: string, args: unknown[] = []): Stmt => ({
+        bind: (...values: unknown[]) => make(sql, values),
+        first: async <T,>() => (db.prepare(sql).get(...args) ?? null) as T | null,
+        all: async <T,>() => ({ results: db.prepare(sql).all(...args) as T[] }),
+        run: async () => {
+          const result = db.prepare(sql).run(...args);
+          return { meta: { changes: Number(result.changes) } };
+        },
+      });
+      return {
+        prepare: (sql: string) => make(sql),
+        batch: async (statements: Stmt[]) => {
+          const results = [];
+          for (const statement of statements) {
+            results.push(await statement.run());
+          }
+          return results;
+        },
+      };
+    }
+
+    function assertFirmsSchema(db: InstanceType<typeof DatabaseSync>) {
+      const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>;
+      const names = tables.map((row) => row.name);
+      expect(names).toContain("firms");
+      expect(names).toContain("agent_firm_memberships");
+      expect(names).toContain("engagement_firm_suggestions");
+      expect(names).toContain("firm_migration_state");
+      const columns = db.prepare(`PRAGMA table_info(agents)`).all() as Array<{ name: string }>;
+      expect(columns.some((column) => column.name === "firm_id")).toBe(false);
+    }
+
+    const files = [
+      "migrations/0001_create_engagements.sql",
+      "migrations/0002_security_state.sql",
+      "migrations/0003_intake_drafts.sql",
+      "migrations/0004_docusign_missing_envelopes.sql",
+      "migrations/0005_agent_portal.sql",
+      "migrations/0006_fwc_match.sql",
+      "migrations/0007_agent_firms.sql",
+    ];
+
+    const fresh = new DatabaseSync(":memory:");
+    for (const file of files) {
+      applySqlFile(fresh, file);
+    }
+    applySqlFile(fresh, "migrations/0007_agent_firms.sql");
+    assertFirmsSchema(fresh);
+
+    const main = new DatabaseSync(":memory:");
+    for (const file of files.slice(0, 4)) {
+      applySqlFile(main, file);
+    }
+    applySqlFile(main, "migrations/0007_agent_firms.sql");
+    applySqlFile(main, "migrations/0005_agent_portal.sql");
+    applySqlFile(main, "migrations/0006_fwc_match.sql");
+    applySqlFile(main, "migrations/0007_agent_firms.sql");
+    assertFirmsSchema(main);
+
+    const from82 = new DatabaseSync(":memory:");
+    for (const file of files.slice(0, 6)) {
+      applySqlFile(from82, file);
+    }
+    applySqlFile(from82, "migrations/0007_agent_firms.sql");
+    applySqlFile(from82, "migrations/0007_agent_firms.sql");
+    assertFirmsSchema(from82);
+
+    process.env.FIRMS_ENABLED = "false";
+    const runtimeFirst = new DatabaseSync(":memory:");
+    for (const file of files.slice(0, 6)) {
+      applySqlFile(runtimeFirst, file);
+    }
+    const runtimeStore = createD1AgentStore(sqliteD1(runtimeFirst));
+    await runtimeStore.listAgents();
+    const before = runtimeFirst.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'firms'`).get();
+    expect(before).toBeUndefined();
+    process.env.FIRMS_ENABLED = "true";
+    process.env.QBO_SETUP_ENABLED = "true";
+    process.env.AGENT_PORTAL_ENABLED = "true";
+    await runtimeStore.listAgents();
+    applySqlFile(runtimeFirst, "migrations/0007_agent_firms.sql");
+    applySqlFile(runtimeFirst, "migrations/0007_agent_firms.sql");
+    assertFirmsSchema(runtimeFirst);
+
+    const runtimeOnly = new DatabaseSync(":memory:");
+    applySqlFile(runtimeOnly, "migrations/0005_agent_portal.sql");
+    for (const sql of AGENT_FIRMS_SCHEMA) {
+      runtimeOnly.prepare(sql).run();
+    }
+    applySqlFile(runtimeOnly, "migrations/0007_agent_firms.sql");
+    assertFirmsSchema(runtimeOnly);
   });
 });

@@ -1,7 +1,8 @@
 -- Agent firms. Additive only. Does not edit 0005 or 0006.
--- Also created lazily at runtime by lib/agent/schema.ts so this migration
--- and CREATE TABLE IF NOT EXISTS can run in either order.
--- Commission payouts store invoice ids only. No owed or pending amounts.
+-- Also created lazily at runtime by lib/agent/schema.ts when FIRMS_ENABLED is on.
+-- Every statement is IF NOT EXISTS so this file is safe before or after the
+-- runtime schema, and safe to run again. Firm membership lives in its own
+-- table so this migration never ALTERs agents.
 
 CREATE TABLE IF NOT EXISTS firms (
   id TEXT PRIMARY KEY,
@@ -20,6 +21,15 @@ CREATE TABLE IF NOT EXISTS firm_gta_numbers (
   PRIMARY KEY (firm_id, gta)
 );
 
+CREATE TABLE IF NOT EXISTS agent_firm_memberships (
+  agent_id TEXT PRIMARY KEY,
+  firm_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS agent_firm_memberships_firm ON agent_firm_memberships(firm_id);
+
 CREATE TABLE IF NOT EXISTS engagement_firm_assignments (
   engagement_id TEXT PRIMARY KEY,
   firm_id TEXT,
@@ -28,6 +38,13 @@ CREATE TABLE IF NOT EXISTS engagement_firm_assignments (
 );
 
 CREATE INDEX IF NOT EXISTS engagement_firm_assignments_firm ON engagement_firm_assignments(firm_id);
+
+CREATE TABLE IF NOT EXISTS engagement_firm_suggestions (
+  engagement_id TEXT PRIMARY KEY,
+  firm_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS firm_assignment_audit (
   id TEXT PRIMARY KEY,
@@ -89,7 +106,7 @@ CREATE TABLE IF NOT EXISTS firm_commission_payout_invoices (
   PRIMARY KEY (payout_id, invoice_id)
 );
 
--- SQLite ADD COLUMN is additive. Runtime schema applies the same ALTER.
-ALTER TABLE agents ADD COLUMN firm_id TEXT;
-
-CREATE INDEX IF NOT EXISTS agents_firm ON agents(firm_id);
+CREATE TABLE IF NOT EXISTS firm_migration_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  agents_migrated_at TEXT
+);

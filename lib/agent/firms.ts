@@ -23,7 +23,7 @@ import type {
   LetterIssueRecord,
   PermitRecord,
 } from "./types";
-const LETTER_CLAIM_TTL_MS = 60_000;
+export const LETTER_STUCK_MS = 10 * 60 * 1000;
 
 export class FirmError extends Error {
   constructor(message: string) {
@@ -57,8 +57,14 @@ export async function migrateAgentsIntoFirms(options?: {
   agentStore?: AgentStore;
   firmStore?: FirmStore;
 }) {
+  if (!firmsEnabled()) {
+    return;
+  }
   const agents = options?.agentStore ?? (await getAgentStore());
   const firms = options?.firmStore ?? (await getFirmStore());
+  if (await firms.getMigrationState()) {
+    return;
+  }
   const now = new Date().toISOString();
   for (const agent of await agents.listAgents()) {
     if (agent.firmId && (await firms.getFirm(agent.firmId))) {
@@ -102,23 +108,35 @@ export async function migrateAgentsIntoFirms(options?: {
     }
     if (firmIds.size === 1) {
       const firmId = [...firmIds][0];
-      await firms.saveAssignment({
+      await firms.saveSuggestion({
         engagementId,
         firmId,
-        assignedAt: now,
-        assignedBy: "migration",
+        reason: "Every permit on this engagement was assigned to a login now in this firm.",
+        createdAt: now,
       });
-      await firms.addAssignmentAudit({
-        id: crypto.randomUUID(),
-        engagementId,
-        action: "assign",
-        fromFirmId: null,
-        toFirmId: firmId,
-        actor: "migration",
-        at: now,
-      });
+      continue;
+    }
+    const engagement = await getEngagement(engagementId);
+    if (engagement) {
+      const suggestion = await suggestFirmForEngagement(engagement, firms);
+      if (suggestion) {
+        await firms.saveSuggestion({
+          engagementId,
+          firmId: suggestion.firm.id,
+          reason: suggestion.reason,
+          createdAt: now,
+        });
+      }
     }
   }
+  await firms.saveMigrationState(now);
+}
+
+export async function ensureAgentsMigratedIntoFirms(options?: {
+  agentStore?: AgentStore;
+  firmStore?: FirmStore;
+}) {
+  await migrateAgentsIntoFirms(options);
 }
 
 export async function addFirm(input: {
@@ -349,6 +367,40 @@ export async function assignEngagementFirm(input: {
   return store.getAssignment(input.engagementId);
 }
 
+export async function confirmSuggestedFirm(engagementId: string, firmStore?: FirmStore) {
+  requireFirms();
+  const store = firmStore ?? (await getFirmStore());
+  const suggestion = await store.getSuggestion(engagementId);
+  if (!suggestion) {
+    throw new FirmError("There is no suggested firm to confirm.");
+  }
+  return assignEngagementFirm({ engagementId, firmId: suggestion.firmId, firmStore: store });
+}
+
+export async function listEngagementsNeedingFirm(firmStore?: FirmStore) {
+  const store = firmStore ?? (await getFirmStore());
+  const assignments = new Map((await store.listAssignments()).map((row) => [row.engagementId, row.firmId]));
+  const suggestions = await store.listSuggestions();
+  const suggestionById = new Map(suggestions.map((row) => [row.engagementId, row]));
+  const rows = [];
+  for (const engagement of await listEngagements()) {
+    if (assignments.get(engagement.id)) {
+      continue;
+    }
+    const stored = suggestionById.get(engagement.id) ?? null;
+    const live = stored ? null : await suggestFirmForEngagement(engagement, store);
+    const firmId = stored?.firmId ?? live?.firm.id ?? null;
+    const firm = firmId ? await store.getFirm(firmId) : null;
+    rows.push({
+      engagement,
+      suggestion: firm
+        ? { firm, reason: stored?.reason ?? live?.reason ?? "Suggested firm." }
+        : null,
+    });
+  }
+  return rows;
+}
+
 export async function suggestFirmForEngagement(engagement: Engagement, firmStore?: FirmStore) {
   const store = firmStore ?? (await getFirmStore());
   const firms = (await store.listFirms()).filter((firm) => firm.status === "active" && !firm.needsReview);
@@ -439,7 +491,7 @@ export async function requireFirmUser(email: string, agentStore?: AgentStore, fi
   requireFirms();
   const agents = agentStore ?? (await getAgentStore());
   const firms = firmStore ?? (await getFirmStore());
-  await migrateAgentsIntoFirms({ agentStore: agents, firmStore: firms });
+  await ensureAgentsMigratedIntoFirms({ agentStore: agents, firmStore: firms });
   const user = await agents.getAgentByEmail(email);
   if (!user || user.status !== "active" || !user.firmId) {
     throw new FirmError("Not found.");
@@ -617,7 +669,7 @@ export async function issueReservationLetter(input: {
     throw new FirmError("This reservation letter was already issued.");
   }
   const owner = crypto.randomUUID();
-  const claimed = await store.claimLetterIssue(engagement.id, owner, Date.now(), LETTER_CLAIM_TTL_MS);
+  const claimed = await store.claimLetterIssue(engagement.id, owner, Date.now());
   if (claimed === "issued") {
     throw new FirmError("This reservation letter was already issued.");
   }
@@ -654,9 +706,73 @@ export async function firmCanDownloadLetter(email: string, engagementId: string)
   }
   try {
     await requireFirmEngagement(email, engagementId);
-    return true;
+    const issue = await (await getFirmStore()).getLetterIssue(engagementId);
+    return Boolean(issue?.issuedAt);
   } catch {
     return false;
+  }
+}
+
+export async function letterSendMayBeStuck(engagementId: string, firmStore?: FirmStore, now = Date.now()) {
+  const store = firmStore ?? (await getFirmStore());
+  const issue = await store.getLetterIssue(engagementId);
+  if (!issue?.claimOwner || issue.issuedAt || issue.claimUntil == null) {
+    return false;
+  }
+  return now - issue.claimUntil >= LETTER_STUCK_MS;
+}
+
+export async function checkAndRetryLetterIssue(input: {
+  engagementId: string;
+  actorLabel?: string;
+  firmStore?: FirmStore;
+}) {
+  requireFirms();
+  const engagement = await getEngagement(input.engagementId);
+  if (!engagement) {
+    throw new FirmError("Engagement not found.");
+  }
+  const store = input.firmStore ?? (await getFirmStore());
+  const existing = await store.getLetterIssue(engagement.id);
+  if (existing?.issuedAt) {
+    throw new FirmError("This reservation letter was already issued.");
+  }
+  if (engagement.reservationLetter.status === "sent" && engagement.reservationLetter.sentAt) {
+    await store.markLetterIssued(engagement.id, {
+      issuedAt: engagement.reservationLetter.sentAt,
+      issuedByKind: existing?.issuedByKind ?? "admin",
+      issuedById: existing?.issuedById ?? null,
+      issuedByLabel: existing?.issuedByLabel ?? input.actorLabel ?? "Canaan Preserve",
+    });
+    return { engagement, issuedAt: engagement.reservationLetter.sentAt, retried: false };
+  }
+  if (!(await letterSendMayBeStuck(engagement.id, store))) {
+    throw new FirmError("This letter send is not marked stuck yet.");
+  }
+  const owner = crypto.randomUUID();
+  const taken = await store.takeOverLetterClaim(engagement.id, owner, Date.now());
+  if (taken === "issued") {
+    throw new FirmError("This reservation letter was already issued.");
+  }
+  try {
+    const { engagement: next, result } = await approveAndSendReservationLetter(engagement);
+    await saveEngagement(next);
+    if (!result.sent) {
+      throw new FirmError(result.error ?? "Unable to send the reservation letter.");
+    }
+    const issuedAt = next.reservationLetter.sentAt ?? new Date().toISOString();
+    const saved = await store.completeLetterIssue(engagement.id, owner, {
+      issuedAt,
+      issuedByKind: "admin",
+      issuedById: null,
+      issuedByLabel: input.actorLabel ?? "Canaan Preserve",
+    });
+    if (!saved) {
+      throw new FirmError("This reservation letter was already issued.");
+    }
+    return { engagement: next, issuedAt, retried: true };
+  } catch (error) {
+    throw error;
   }
 }
 

@@ -1,5 +1,7 @@
 import {
   assignAdminEngagementFirm,
+  confirmAdminSuggestedFirm,
+  retryAdminStuckLetter,
   saveAdminEngagementCommission,
 } from "@/app/actions/firms-admin";
 import { FirmAdminForm } from "@/components/firm-admin-form";
@@ -8,6 +10,7 @@ import { getFirmStore } from "@/lib/agent/firm-store";
 import {
   effectiveCommissionRateForEngagement,
   letterIssuedCapacity,
+  letterSendMayBeStuck,
   suggestFirmForEngagement,
 } from "@/lib/agent/firms";
 import { firmsEnabled } from "@/lib/feature-flags";
@@ -20,7 +23,13 @@ export async function AdminFirmAssignment({ engagement }: { engagement: Engageme
   const store = await getFirmStore();
   const firms = (await store.listFirms()).filter((firm) => firm.status === "active");
   const assignment = await store.getAssignment(engagement.id);
-  const suggestion = assignment?.firmId ? null : await suggestFirmForEngagement(engagement, store);
+  const storedSuggestion = assignment?.firmId ? null : await store.getSuggestion(engagement.id);
+  const liveSuggestion = assignment?.firmId || storedSuggestion ? null : await suggestFirmForEngagement(engagement, store);
+  const suggestedFirm = storedSuggestion
+    ? await store.getFirm(storedSuggestion.firmId)
+    : liveSuggestion?.firm ?? null;
+  const suggestionReason = storedSuggestion?.reason ?? liveSuggestion?.reason ?? null;
+  const stuck = await letterSendMayBeStuck(engagement.id, store);
   const audit = await store.listAssignmentAudit(engagement.id);
   const override = await store.getOverride(engagement.id);
   const effective = await effectiveCommissionRateForEngagement(engagement.id, store);
@@ -34,13 +43,20 @@ export async function AdminFirmAssignment({ engagement }: { engagement: Engageme
         Assign this engagement, and all of its permits, to one firm. A suggestion is only a hint.
         Nothing is linked until you save.
       </p>
-      {suggestion ? (
+      {suggestedFirm ? (
         <p className="mt-2 text-sm text-ink">
-          Suggested firm: {suggestion.firm.name}. {suggestion.reason}
+          Suggested firm: {suggestedFirm.name}. {suggestionReason}
         </p>
       ) : null}
+      {suggestedFirm && !assignment?.firmId ? (
+        <form action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-3">
+          <button className="btn-primary" type="submit">
+            Confirm suggested firm
+          </button>
+        </form>
+      ) : null}
       <FirmAdminForm action={assignAdminEngagementFirm.bind(null, engagement.id)} className="mt-4 space-y-3">
-        <select className="field-control" name="firmId" defaultValue={assignment?.firmId ?? suggestion?.firm.id ?? ""}>
+        <select className="field-control" name="firmId" defaultValue={assignment?.firmId ?? suggestedFirm?.id ?? ""}>
           <option value="">Unassigned</option>
           {firms.map((firm) => (
             <option key={firm.id} value={firm.id}>
@@ -93,6 +109,16 @@ export async function AdminFirmAssignment({ engagement }: { engagement: Engageme
       <p className="mt-1 text-sm text-muted">
         Capacity counted from issued reservation letters: {issuedCapacity} tortoises.
       </p>
+      {stuck ? (
+        <div className="mt-4 rounded-[12px] border border-line p-4">
+          <p className="text-sm text-terracotta">Letter send may be stuck.</p>
+          <form action={retryAdminStuckLetter.bind(null, engagement.id)} className="mt-3">
+            <button className="btn-secondary" type="submit">
+              Check and retry
+            </button>
+          </form>
+        </div>
+      ) : null}
     </section>
   );
 }

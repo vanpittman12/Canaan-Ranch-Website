@@ -97,6 +97,10 @@ export async function requestAgentSignInLink(
   if (!isPlausibleEmail(email) || !agentPortalEnabled()) {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null as string | null };
   }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
+  }
   const agent = await db.getAgentByEmail(email);
   if (!agent || agent.status !== "active") {
     return { message: AGENT_LINK_GENERIC_MESSAGE, token: null };
@@ -139,6 +143,10 @@ export async function consumeLoginToken(token: string, store?: AgentStore) {
   if (!row || row.expiresAt < Date.now()) {
     throw new AgentError("This sign-in link is invalid or has expired.");
   }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
+  }
   const used = await db.markLoginTokenUsed(row.id, Date.now());
   if (!used) {
     throw new AgentError("This sign-in link has already been used.");
@@ -175,6 +183,10 @@ export async function readAgentSession(cookie: string | undefined | null, store?
   const session = await db.getSessionByHash(await hashToken(cookie));
   if (!session || session.revokedAt || session.expiresAt < Date.now()) {
     return null;
+  }
+  if (firmsEnabled()) {
+    const { ensureAgentsMigratedIntoFirms } = await import("./firms");
+    await ensureAgentsMigratedIntoFirms({ agentStore: db });
   }
   const agent = await db.getAgentByEmail(session.email);
   if (!agent || agent.status !== "active") {

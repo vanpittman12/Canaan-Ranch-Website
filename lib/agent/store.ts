@@ -764,7 +764,7 @@ function agentFromDb(row: Record<string, unknown>): AgentRecord {
     deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : null,
     createdAt: String(row.created_at),
     fwcAgentGta: row.fwc_agent_gta ? String(row.fwc_agent_gta) : null,
-    firmId: row.firm_id ? String(row.firm_id) : null,
+    firmId: null,
   };
 }
 
@@ -773,11 +773,27 @@ async function gtaForAgent(db: D1Binding, agentId: string) {
   return row?.fwc_agent_gta ? String(row.fwc_agent_gta) : null;
 }
 
+async function firmIdForAgent(db: D1Binding, agentId: string) {
+  if (!firmsEnabled()) {
+    return null;
+  }
+  try {
+    const row = await db.prepare(`SELECT firm_id FROM agent_firm_memberships WHERE agent_id = ?`).bind(agentId).first();
+    return row?.firm_id ? String(row.firm_id) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function withGta(db: D1Binding, agent: AgentRecord | null) {
   if (!agent) {
     return null;
   }
-  return { ...agent, fwcAgentGta: await gtaForAgent(db, agent.id) };
+  return {
+    ...agent,
+    fwcAgentGta: await gtaForAgent(db, agent.id),
+    firmId: await firmIdForAgent(db, agent.id),
+  };
 }
 
 function permitFromDb(row: Record<string, unknown>): PermitRecord {
@@ -847,12 +863,11 @@ function deliveryFromDb(row: Record<string, unknown>): DeliveryRecord {
 }
 
 const d1SchemaReady = new WeakSet<D1Binding>();
+const d1FirmSchemaReady = new WeakSet<D1Binding>();
 
 export function createD1AgentStore(db: D1Binding): AgentStore {
   const ensure = async () => {
-    if (d1SchemaReady.has(db)) {
-      return;
-    }
+    if (!d1SchemaReady.has(db)) {
     await db.batch(AGENT_PORTAL_SCHEMA.map((sql) => db.prepare(sql)));
     for (const column of [
       "invoice_pending_request_id TEXT",
@@ -879,13 +894,12 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         )`,
       )
       .run();
-    try {
-      await db.prepare(`ALTER TABLE agents ADD COLUMN firm_id TEXT`).run();
-    } catch {
-      // Column already exists on databases created from the current schema.
+      d1SchemaReady.add(db);
     }
-    await db.batch(AGENT_FIRMS_SCHEMA.map((sql) => db.prepare(sql)));
-    d1SchemaReady.add(db);
+    if (firmsEnabled() && !d1FirmSchemaReady.has(db)) {
+      await db.batch(AGENT_FIRMS_SCHEMA.map((sql) => db.prepare(sql)));
+      d1FirmSchemaReady.add(db);
+    }
   };
 
   return {
@@ -913,9 +927,9 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
       try {
         await db
           .prepare(
-            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at, firm_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at, firm_id=excluded.firm_id`,
+            `INSERT INTO agents (id, name, email, email_normalized, status, invited_at, deactivated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, email_normalized=excluded.email_normalized, status=excluded.status, invited_at=excluded.invited_at, deactivated_at=excluded.deactivated_at`,
           )
           .bind(
             agent.id,
@@ -926,9 +940,23 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
             agent.invitedAt,
             agent.deactivatedAt,
             agent.createdAt,
-            agent.firmId ?? null,
           )
           .run();
+        if (firmsEnabled()) {
+          const now = new Date().toISOString();
+          if (agent.firmId) {
+            await db
+              .prepare(
+                `INSERT INTO agent_firm_memberships (agent_id, firm_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(agent_id) DO UPDATE SET firm_id=excluded.firm_id, updated_at=excluded.updated_at`,
+              )
+              .bind(agent.id, agent.firmId, now, now)
+              .run();
+          } else {
+            await db.prepare(`DELETE FROM agent_firm_memberships WHERE agent_id = ?`).bind(agent.id).run();
+          }
+        }
         await db
           .prepare(
             `INSERT INTO agent_fwc_numbers (agent_id, fwc_agent_gta) VALUES (?, ?)
@@ -983,7 +1011,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
              FROM engagement_permits p
              JOIN engagement_firm_assignments efa ON efa.engagement_id = p.engagement_id
              JOIN firms f ON f.id = efa.firm_id
-             JOIN agents u ON u.firm_id = f.id
+             JOIN agent_firm_memberships m ON m.firm_id = f.id
+             JOIN agents u ON u.id = m.agent_id
              LEFT JOIN agents a ON a.id = p.agent_id
              WHERE u.email_normalized = ? AND u.status = 'active' AND f.status = 'active' AND p.status = 'active'`,
           )
@@ -1449,7 +1478,8 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
                   ? `SELECT 1 FROM engagement_permits p
               JOIN engagement_firm_assignments efa ON efa.engagement_id = p.engagement_id
               JOIN firms f ON f.id = efa.firm_id
-              JOIN agents u ON u.firm_id = f.id
+              JOIN agent_firm_memberships m ON m.firm_id = f.id
+              JOIN agents u ON u.id = m.agent_id
               WHERE p.id = ? AND p.status = 'active' AND u.status = 'active' AND f.status = 'active' AND u.email_normalized = ?`
                   : `SELECT 1 FROM engagement_permits p
               JOIN agents a ON a.id = p.agent_id

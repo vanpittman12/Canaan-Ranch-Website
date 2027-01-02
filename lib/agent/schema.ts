@@ -171,6 +171,13 @@ export const AGENT_FIRMS_SCHEMA = [
     gta TEXT NOT NULL,
     PRIMARY KEY (firm_id, gta)
   )`,
+  `CREATE TABLE IF NOT EXISTS agent_firm_memberships (
+    agent_id TEXT PRIMARY KEY,
+    firm_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS agent_firm_memberships_firm ON agent_firm_memberships(firm_id)`,
   `CREATE TABLE IF NOT EXISTS engagement_firm_assignments (
     engagement_id TEXT PRIMARY KEY,
     firm_id TEXT,
@@ -178,6 +185,12 @@ export const AGENT_FIRMS_SCHEMA = [
     assigned_by TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS engagement_firm_assignments_firm ON engagement_firm_assignments(firm_id)`,
+  `CREATE TABLE IF NOT EXISTS engagement_firm_suggestions (
+    engagement_id TEXT PRIMARY KEY,
+    firm_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS firm_assignment_audit (
     id TEXT PRIMARY KEY,
     engagement_id TEXT NOT NULL,
@@ -229,5 +242,8 @@ export const AGENT_FIRMS_SCHEMA = [
     invoice_id TEXT NOT NULL,
     PRIMARY KEY (payout_id, invoice_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS agents_firm ON agents(firm_id)`,
+  `CREATE TABLE IF NOT EXISTS firm_migration_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    agents_migrated_at TEXT
+  )`,
 ];
