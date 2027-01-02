@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/site-header";
 import { StatusBadge } from "@/components/status-badge";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
-import { adminOversightEnabled, firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, qboSetupEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 import { AdminOverview } from "./overview";
 import { listEngagements } from "@/lib/store";
 import { isAwaitingSellerSignature, reviewLedgerItems } from "@/lib/engagement";
@@ -103,6 +103,9 @@ export default async function AdminQueuePage({
               ) : (
                 <FilterLink href="/admin/agents" active={false} label="Canaan agents" />
               )}
+              {recipientRecordsEnabled() ? (
+                <FilterLink href="/admin/recipient" active={false} label="Recipient records" />
+              ) : null}
             </>
           ) : null}
         </div>

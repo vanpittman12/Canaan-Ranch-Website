@@ -47,6 +47,7 @@ interface CloudflareEnv {
   FWC_MATCH_ENABLED?: string;
   FIRMS_ENABLED?: string;
   ADMIN_OVERSIGHT_ENABLED?: string;
+  RECIPIENT_RECORDS_ENABLED?: string;
   FWC_SYNC_TOKEN?: string;
   QBO_ENVIRONMENT?: string;
   QBO_CLIENT_ID?: string;

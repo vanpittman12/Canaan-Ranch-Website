@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { logoutAgent, requireAgent } from "@/app/actions/agent";
 import { SiteHeader } from "@/components/site-header";
 import { firmCommissionTotalsForUser, listFirmEngagementViews } from "@/lib/agent/firms";
-import { adminOversightEnabled, firmsEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 import { formatUsd } from "@/lib/money";
 import { STATUS_LABELS } from "@/lib/types";
 
@@ -42,6 +42,13 @@ export default async function FirmEngagementsPage() {
             </button>
           </form>
         </div>
+        {recipientRecordsEnabled() ? (
+          <p className="mt-6">
+            <Link className="text-forest underline" href="/agent/recipient">
+              Recipient-site records
+            </Link>
+          </p>
+        ) : null}
         <ul className="mt-8 space-y-4">
           {rows.map((row) => (
             <li key={row.engagementId} className="surface-card">

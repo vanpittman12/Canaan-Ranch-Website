@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { adminOversightEnabled, firmsEnabled, qboSetupEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled, qboSetupEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 
 const LINKS = [
   { href: "/admin", label: "Overview" },
@@ -24,6 +24,7 @@ export function AdminNav({ current }: { current?: string }) {
           ...(firmsEnabled() ? [{ href: "/admin/firms", label: "Agent firms" }] : []),
         ]
       : []),
+    ...(recipientRecordsEnabled() ? [{ href: "/admin/recipient", label: "Recipient records" }] : []),
   ];
   return (
     <nav className="mt-6 flex flex-wrap gap-2" aria-label="Admin">
