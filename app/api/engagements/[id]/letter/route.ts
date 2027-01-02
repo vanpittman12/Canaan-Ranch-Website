@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { ADMIN_COOKIE, canAccessEngagementDocument } from "@/lib/auth";
 import { AGENT_COOKIE, readAgentSession } from "@/lib/agent/service";
 import { firmCanDownloadLetter } from "@/lib/agent/firms";
+import { firmsEnabled } from "@/lib/feature-flags";
 import { asArrayBuffer, attachmentDisposition } from "@/lib/http";
 import { getEngagement, getUpload } from "@/lib/store";
 
@@ -20,7 +21,7 @@ export async function GET(
     engagementId: id,
     kind: "letter",
   });
-  const session = await readAgentSession(jar.get(AGENT_COOKIE)?.value);
+  const session = firmsEnabled() ? await readAgentSession(jar.get(AGENT_COOKIE)?.value) : null;
   const firmAllowed = session ? await firmCanDownloadLetter(session.email, id) : false;
   if (!adminOrToken && session && !firmAllowed) {
     return new Response("Reservation letter is not available.", { status: 404 });

@@ -47,10 +47,13 @@ export default async function FirmEngagementsPage() {
               <p className="text-sm text-muted">{row.reference}</p>
               <h2 className="type-h2 mt-1 text-forest">{row.buyerName}</h2>
               <p className="mt-2 text-sm text-muted">Status: {STATUS_LABELS[row.status]}</p>
-              <p className="text-sm text-muted">Reserved capacity: {row.reservedCapacity}</p>
+              <p className="text-sm text-muted">Reserved tortoises: {row.reservedCapacity}</p>
               <p className="text-sm text-muted">Adult rate: {formatUsd(row.adultRate)}</p>
               <p className="text-sm text-muted">Juvenile rate: {formatUsd(row.juvenileRate)}</p>
               <p className="text-sm text-muted">Estimated total: {formatUsd(row.estimatedTotal)}</p>
+              <p className="text-sm text-muted">
+                Your commission: {row.commissionPercent == null ? "not set" : `${row.commissionPercent}%`}
+              </p>
               <Link className="btn-primary mt-4" href={`/agent/engagements/${row.engagementId}`}>
                 Open engagement
               </Link>

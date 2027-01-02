@@ -53,8 +53,8 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
         <h1 className="type-h1 mt-4 text-forest">{firm.name}</h1>
         <p className="mt-2 text-sm text-muted">
           {firm.status}
-          {firm.needsReview ? " · needs review" : ""}. Commission changes stay on this page. Firms
-          do not see commission or payouts.
+          {firm.needsReview ? " · Needs review" : ""}. Commission changes stay on this page. Firms
+          do not see payouts.
         </p>
 
         <FirmAdminForm action={updateAdminFirm.bind(null, firm.id)} className="surface-card mt-6 space-y-3">
@@ -70,6 +70,9 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
               name="gtaNumbers"
               defaultValue={firm.gtaNumbers.join(", ")}
             />
+            <span className="mt-1 block text-sm text-muted">
+              The firm&apos;s FWC authorized-agent permit numbers (GTA-…). Not donor permits (GTC/GTL).
+            </span>
           </label>
           <label className="block" htmlFor="firmCommission">
             <span className="type-label">Commission percent</span>

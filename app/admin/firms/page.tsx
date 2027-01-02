@@ -49,6 +49,9 @@ export default async function AdminFirmsPage() {
           <label className="block" htmlFor="firmGtas">
             <span className="type-label">GTA numbers (optional)</span>
             <input id="firmGtas" className="field-control" name="gtaNumbers" placeholder="GTA-99-90001A" />
+            <span className="mt-1 block text-sm text-muted">
+              The firm&apos;s FWC authorized-agent permit numbers (GTA-…). Not donor permits (GTC/GTL).
+            </span>
           </label>
           <label className="block" htmlFor="firmCommission">
             <span className="type-label">Commission percent</span>
@@ -80,11 +83,12 @@ export default async function AdminFirmsPage() {
                     <>
                       {" "}
                       · suggested {suggestion.firm.name}. {suggestion.reason}{" "}
-                      <form action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-2">
+                      <FirmAdminForm action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-2">
+                        <input type="hidden" name="suggestedFirmId" value={suggestion.firm.id} />
                         <button className="btn-secondary" type="submit">
                           Confirm suggested firm
                         </button>
-                      </form>
+                      </FirmAdminForm>
                     </>
                   ) : (
                     " · no suggestion yet"
@@ -100,7 +104,7 @@ export default async function AdminFirmsPage() {
             <li key={firm.id} className="surface-card">
               <p className="font-medium text-ink">
                 {firm.name} · {firm.status}
-                {firm.needsReview ? " · needs review" : ""}
+                {firm.needsReview ? " · Needs review" : ""}
               </p>
               <p className="mt-1 text-sm text-muted">
                 Commission {firm.commissionPercent ?? "7.00"}% ·{" "}

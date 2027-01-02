@@ -597,7 +597,14 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
       return {
         engagementId,
         issuedAt: row.issued_at ? String(row.issued_at) : null,
-        issuedByKind: row.issued_by_kind === "firm" ? "firm" : row.issued_by_kind === "admin" ? "admin" : null,
+        issuedByKind:
+          row.issued_by_kind === "firm"
+            ? "firm"
+            : row.issued_by_kind === "admin"
+              ? "admin"
+              : row.issued_by_kind === "before_tracking"
+                ? "before_tracking"
+                : null,
         issuedById: row.issued_by_id ? String(row.issued_by_id) : null,
         issuedByLabel: row.issued_by_label ? String(row.issued_by_label) : null,
         claimOwner: row.claim_owner ? String(row.claim_owner) : null,

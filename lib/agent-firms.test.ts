@@ -41,6 +41,7 @@ import {
 import FirmEngagementPage from "@/app/agent/engagements/[id]/page";
 import FirmEngagementsPage from "@/app/agent/engagements/page";
 import AdminFirmsPage from "@/app/admin/firms/page";
+import AdminAgentsPage from "@/app/admin/agents/page";
 import { GET as downloadLetter } from "@/app/api/engagements/[id]/letter/route";
 import { ADMIN_COOKIE, createAdminSession } from "./auth";
 import {
@@ -218,15 +219,16 @@ describe("agent firms", () => {
     expect(listHtml).toContain("Status: Executed");
     expect(listHtml).toContain("$6,000");
     expect(listHtml).toContain("$3,000");
+    expect(listHtml).toContain("Reserved tortoises: 4");
+    expect(listHtml).toContain("Your commission: 7%");
     expect(listHtml).not.toContain("Beta Buyer LLC");
-    expect(listHtml).not.toContain("7%");
-    expect(listHtml).not.toContain("commission");
 
     const own = renderToStaticMarkup(await FirmEngagementPage({ params: Promise.resolve({ id: engagementA!.id }) }));
     expect(own).toContain("Adult rate: $6,000");
     expect(own).toContain("Juvenile rate: $3,000");
-    expect(own).toContain("Reserved capacity: 4");
+    expect(own).toContain("Reserved tortoises: 4");
     expect(own).toContain("Estimated total: $24,000");
+    expect(own).toContain("Your commission: 7%");
     expect(own).not.toContain("QuickBooks");
     expect(own).not.toContain("Open in QuickBooks");
     expect(own).not.toMatch(/\bpaid\b/);
@@ -475,8 +477,78 @@ describe("agent firms", () => {
     const suggestion = await firms.getSuggestion(engagement!.id);
     expect(suggestion?.firmId).toBe((await (await getAgentStore()).getAgent(agent.id))?.firmId);
     expect(suggestion?.reason).toMatch(/login now in this firm/);
-    await confirmSuggestedFirm(engagement!.id);
+    await confirmSuggestedFirm(engagement!.id, suggestion!.firmId);
     expect((await firms.getAssignment(engagement!.id))?.firmId).toBe(suggestion?.firmId);
+  });
+
+  it("confirms a live company-name suggestion and refuses a stale or already assigned confirm", async () => {
+    await migrateAgentsIntoFirms();
+    const firm = await addFirm({ name: "Ridge Permitting" });
+    const engagement = await seedEngagement("Live Suggest LLC", "live-suggest@buyer.example");
+    expect(await (await getFirmStore()).getSuggestion(engagement!.id)).toBeNull();
+    await confirmSuggestedFirm(engagement!.id, firm.id);
+    expect((await (await getFirmStore()).getAssignment(engagement!.id))?.firmId).toBe(firm.id);
+    await expect(confirmSuggestedFirm(engagement!.id, firm.id)).rejects.toThrow(/already has a firm/);
+    const other = await seedEngagement("Wrong Suggest LLC", "wrong-suggest@buyer.example");
+    await expect(confirmSuggestedFirm(other!.id, "not-the-suggestion")).rejects.toThrow(/suggested firm changed/);
+  });
+
+  it("backfills an issue row for a letter sent before tracking and lets the firm download it", async () => {
+    const engagement = await seedEngagement("Old Letter LLC", "old-letter@buyer.example", "executed");
+    const firm = await addFirm({ name: "Old Letter Firm" });
+    const user = await addFirmUser({ firmId: firm.id, name: "Ora", email: "ora-letter@example.com" });
+    await assignEngagementFirm({ engagementId: engagement!.id, firmId: firm.id });
+    const drafted = await persistReservationLetter(engagement!, "seller_sign");
+    await saveEngagement({
+      ...drafted,
+      reservationLetter: {
+        ...drafted.reservationLetter,
+        status: "sent",
+        sentAt: "2026-12-01T15:00:00.000Z",
+      },
+    });
+    expect(await (await getFirmStore()).getLetterIssue(engagement!.id)).toBeNull();
+    await signIn(user.email);
+    const allowed = await downloadLetter(new Request(`http://localhost/api/engagements/${engagement!.id}/letter`), {
+      params: Promise.resolve({ id: engagement!.id }),
+    });
+    expect(allowed.status).toBe(200);
+    const issue = await (await getFirmStore()).getLetterIssue(engagement!.id);
+    expect(issue?.issuedAt).toBe("2026-12-01T15:00:00.000Z");
+    expect(issue?.issuedByKind).toBe("before_tracking");
+    expect(issue?.issuedByLabel).toBe("before tracking");
+    const page = renderToStaticMarkup(await FirmEngagementPage({ params: Promise.resolve({ id: engagement!.id }) }));
+    expect(page).toContain("Download letter");
+    expect(page).toContain("before tracking");
+  });
+
+  it("returns 401 for an agent letter download when firms are off", async () => {
+    process.env.FIRMS_ENABLED = "false";
+    const engagement = await seedEngagement("Flag Letter LLC", "flag-letter@buyer.example");
+    const agent = await addAgent({ name: "Flag Agent", email: "flag-letter@agent.example" });
+    await addPermit({ engagementId: engagement!.id, permitNumber: "GT-FLAG-L", agentId: agent.id });
+    await signIn(agent.email);
+    const response = await downloadLetter(new Request(`http://localhost/api/engagements/${engagement!.id}/letter`), {
+      params: Promise.resolve({ id: engagement!.id }),
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it("puts an agent added after the one-time move into a Needs review firm so they can sign in", async () => {
+    await migrateAgentsIntoFirms();
+    const agent = await addAgent({ name: "Riley Example", email: "riley-later@example.com" });
+    expect(agent.firmId).toBeTruthy();
+    const firm = await (await getFirmStore()).getFirm(agent.firmId!);
+    expect(firm?.name).toBe("Riley Example");
+    expect(firm?.needsReview).toBe(true);
+    const link = await requestAgentSignInLink(agent.email, undefined, { send: false });
+    expect(link.token).toBeTruthy();
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+    await expect(AdminAgentsPage()).rejects.toThrow(/redirect:\/admin\/firms/);
+    const firmsHtml = renderToStaticMarkup(await AdminFirmsPage());
+    expect(firmsHtml).toContain("Riley Example · active · Needs review");
+    expect(firmsHtml).not.toContain("Needs review: Riley Example");
+    expect(firmsHtml).toContain("The firm&#x27;s FWC authorized-agent permit numbers (GTA-…). Not donor permits (GTC/GTL).");
   });
 
   it("lets a #82 agent sign in after firms turn on, before any admin page runs migration", async () => {

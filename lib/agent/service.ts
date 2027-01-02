@@ -258,6 +258,25 @@ export async function addAgent(input: {
   if (await db.getAgentByEmail(email)) {
     throw new AgentError("That email is already used by another agent.");
   }
+  let firmId: string | null = null;
+  if (firmsEnabled()) {
+    const { getFirmStore } = await import("./firm-store");
+    const { DEFAULT_FIRM_COMMISSION_PERCENT } = await import("./commission");
+    const firms = await getFirmStore();
+    const now = new Date().toISOString();
+    firmId = crypto.randomUUID();
+    await firms.saveFirm({
+      id: firmId,
+      name,
+      status: "active",
+      needsReview: true,
+      commissionPercent: DEFAULT_FIRM_COMMISSION_PERCENT,
+      gtaNumbers: fwcMatchEnabled() && input.fwcAgentGta?.trim() ? [input.fwcAgentGta.trim()] : [],
+      createdAt: now,
+      updatedAt: now,
+      deactivatedAt: null,
+    });
+  }
   const agent = {
     id: crypto.randomUUID(),
     name,
@@ -267,7 +286,7 @@ export async function addAgent(input: {
     deactivatedAt: null,
     createdAt: new Date().toISOString(),
     fwcAgentGta: fwcMatchEnabled() ? input.fwcAgentGta?.trim() || null : null,
-    firmId: null,
+    firmId,
   };
   await db.saveAgent(agent);
   return agent;

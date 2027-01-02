@@ -54,7 +54,7 @@ export type FirmAssignmentAudit = {
 export type LetterIssueRecord = {
   engagementId: string;
   issuedAt: string | null;
-  issuedByKind: "admin" | "firm" | null;
+  issuedByKind: "admin" | "firm" | "before_tracking" | null;
   issuedById: string | null;
   issuedByLabel: string | null;
   claimOwner: string | null;

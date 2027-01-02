@@ -45,8 +45,11 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
           <h2 className="type-h2 text-forest">Pricing</h2>
           <p className="mt-2 text-sm">Adult rate: {formatUsd(view.adultRate)}</p>
           <p className="text-sm">Juvenile rate: {formatUsd(view.juvenileRate)}</p>
-          <p className="text-sm">Reserved capacity: {view.reservedCapacity}</p>
+          <p className="text-sm">Reserved tortoises: {view.reservedCapacity}</p>
           <p className="text-sm">Estimated total: {formatUsd(view.estimatedTotal)}</p>
+          <p className="text-sm">
+            Your commission: {view.commissionPercent == null ? "not set" : `${view.commissionPercent}%`}
+          </p>
         </section>
 
         <section className="surface-card mt-6">

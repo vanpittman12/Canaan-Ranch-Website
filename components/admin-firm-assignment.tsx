@@ -10,8 +10,8 @@ import { getFirmStore } from "@/lib/agent/firm-store";
 import {
   effectiveCommissionRateForEngagement,
   letterIssuedCapacity,
+  currentFirmSuggestion,
   letterSendMayBeStuck,
-  suggestFirmForEngagement,
 } from "@/lib/agent/firms";
 import { firmsEnabled } from "@/lib/feature-flags";
 import type { Engagement } from "@/lib/types";
@@ -23,12 +23,9 @@ export async function AdminFirmAssignment({ engagement }: { engagement: Engageme
   const store = await getFirmStore();
   const firms = (await store.listFirms()).filter((firm) => firm.status === "active");
   const assignment = await store.getAssignment(engagement.id);
-  const storedSuggestion = assignment?.firmId ? null : await store.getSuggestion(engagement.id);
-  const liveSuggestion = assignment?.firmId || storedSuggestion ? null : await suggestFirmForEngagement(engagement, store);
-  const suggestedFirm = storedSuggestion
-    ? await store.getFirm(storedSuggestion.firmId)
-    : liveSuggestion?.firm ?? null;
-  const suggestionReason = storedSuggestion?.reason ?? liveSuggestion?.reason ?? null;
+  const suggestion = assignment?.firmId ? null : await currentFirmSuggestion(engagement.id, store);
+  const suggestedFirm = suggestion?.firm ?? null;
+  const suggestionReason = suggestion?.reason ?? null;
   const stuck = await letterSendMayBeStuck(engagement.id, store);
   const audit = await store.listAssignmentAudit(engagement.id);
   const override = await store.getOverride(engagement.id);
@@ -49,11 +46,12 @@ export async function AdminFirmAssignment({ engagement }: { engagement: Engageme
         </p>
       ) : null}
       {suggestedFirm && !assignment?.firmId ? (
-        <form action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-3">
+        <FirmAdminForm action={confirmAdminSuggestedFirm.bind(null, engagement.id)} className="mt-3">
+          <input type="hidden" name="suggestedFirmId" value={suggestedFirm.id} />
           <button className="btn-primary" type="submit">
             Confirm suggested firm
           </button>
-        </form>
+        </FirmAdminForm>
       ) : null}
       <FirmAdminForm action={assignAdminEngagementFirm.bind(null, engagement.id)} className="mt-4 space-y-3">
         <select className="field-control" name="firmId" defaultValue={assignment?.firmId ?? suggestedFirm?.id ?? ""}>

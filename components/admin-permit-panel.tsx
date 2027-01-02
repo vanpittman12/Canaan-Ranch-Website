@@ -47,8 +47,8 @@ export async function AdminPermitPanel({ engagement }: { engagement: Engagement 
           : "Assign each FWC permit to a Canaan Preserve agent. This is not the buyer’s authorized agent from the intake. Add agents on the Canaan agents page. Invites go out only when the agent portal is on."}
       </p>
       <p className="mt-2 text-sm">
-        <a className="text-forest underline" href="/admin/agents">
-          Manage Canaan agents
+        <a className="text-forest underline" href={firmsOn ? "/admin/firms" : "/admin/agents"}>
+          {firmsOn ? "Manage agent firms" : "Manage Canaan agents"}
         </a>
       </p>
 

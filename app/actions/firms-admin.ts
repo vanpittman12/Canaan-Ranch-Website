@@ -211,12 +211,21 @@ export async function recordAdminCommissionPayout(
   redirect(`/admin/firms/${firmId}`);
 }
 
-export async function confirmAdminSuggestedFirm(engagementId: string) {
+export async function confirmAdminSuggestedFirm(
+  engagementId: string,
+  _prev: FirmAdminState,
+  formData: FormData,
+): Promise<FirmAdminState> {
   await requireAdmin();
   requireFirms();
-  await confirmSuggestedFirm(engagementId);
+  try {
+    await confirmSuggestedFirm(engagementId, String(formData.get("suggestedFirmId") ?? ""));
+  } catch (error) {
+    return fail(error, "Unable to confirm the suggested firm.");
+  }
   revalidatePath(`/admin/engagements/${engagementId}`);
   revalidatePath("/admin/firms");
+  return { message: "Firm assignment saved." };
 }
 
 export async function retryAdminStuckLetter(engagementId: string) {

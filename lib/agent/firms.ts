@@ -72,7 +72,7 @@ export async function migrateAgentsIntoFirms(options?: {
     }
     const firm: FirmRecord = {
       id: crypto.randomUUID(),
-      name: `Needs review: ${agent.name}`,
+      name: agent.name,
       status: agent.status === "inactive" ? "deactivated" : "active",
       needsReview: true,
       commissionPercent: DEFAULT_FIRM_COMMISSION_PERCENT,
@@ -129,7 +129,41 @@ export async function migrateAgentsIntoFirms(options?: {
       }
     }
   }
+  await backfillSentLetterIssues(firms);
   await firms.saveMigrationState(now);
+}
+
+export async function backfillSentLetterIssues(firmStore?: FirmStore) {
+  const store = firmStore ?? (await getFirmStore());
+  for (const engagement of await listEngagements()) {
+    await ensureLetterIssueTracked(engagement, store);
+  }
+}
+
+export async function ensureLetterIssueTracked(
+  engagement: Engagement,
+  firmStore?: FirmStore,
+) {
+  if (engagement.reservationLetter.status !== "sent" || !engagement.reservationLetter.sentAt) {
+    return firmStore ? firmStore.getLetterIssue(engagement.id) : (await getFirmStore()).getLetterIssue(engagement.id);
+  }
+  const store = firmStore ?? (await getFirmStore());
+  const existing = await store.getLetterIssue(engagement.id);
+  if (existing?.issuedAt) {
+    return existing;
+  }
+  await store.markLetterIssued(engagement.id, {
+    issuedAt: engagement.reservationLetter.sentAt,
+    issuedByKind: "before_tracking",
+    issuedById: null,
+    issuedByLabel: "before tracking",
+  });
+  return store.getLetterIssue(engagement.id);
+}
+
+export async function letterIsIssued(engagement: Engagement, firmStore?: FirmStore) {
+  const issue = await ensureLetterIssueTracked(engagement, firmStore);
+  return Boolean(issue?.issuedAt);
 }
 
 export async function ensureAgentsMigratedIntoFirms(options?: {
@@ -367,35 +401,56 @@ export async function assignEngagementFirm(input: {
   return store.getAssignment(input.engagementId);
 }
 
-export async function confirmSuggestedFirm(engagementId: string, firmStore?: FirmStore) {
+export async function currentFirmSuggestion(engagementId: string, firmStore?: FirmStore) {
+  const store = firmStore ?? (await getFirmStore());
+  const stored = await store.getSuggestion(engagementId);
+  if (stored) {
+    const firm = await store.getFirm(stored.firmId);
+    if (firm) {
+      return { firm, reason: stored.reason };
+    }
+  }
+  const engagement = await getEngagement(engagementId);
+  if (!engagement) {
+    return null;
+  }
+  return suggestFirmForEngagement(engagement, store);
+}
+
+export async function confirmSuggestedFirm(
+  engagementId: string,
+  suggestedFirmId: string,
+  firmStore?: FirmStore,
+) {
   requireFirms();
   const store = firmStore ?? (await getFirmStore());
-  const suggestion = await store.getSuggestion(engagementId);
-  if (!suggestion) {
-    throw new FirmError("There is no suggested firm to confirm.");
+  const current = await store.getAssignment(engagementId);
+  if (current?.firmId) {
+    throw new FirmError("This engagement already has a firm. Reload the page before changing it.");
   }
-  return assignEngagementFirm({ engagementId, firmId: suggestion.firmId, firmStore: store });
+  const suggestion = await currentFirmSuggestion(engagementId, store);
+  if (!suggestion || suggestion.firm.id !== suggestedFirmId) {
+    throw new FirmError("The suggested firm changed. Reload the page and try again.");
+  }
+  const again = await store.getAssignment(engagementId);
+  if (again?.firmId) {
+    throw new FirmError("This engagement already has a firm. Reload the page before changing it.");
+  }
+  return assignEngagementFirm({ engagementId, firmId: suggestion.firm.id, firmStore: store });
 }
 
 export async function listEngagementsNeedingFirm(firmStore?: FirmStore) {
   const store = firmStore ?? (await getFirmStore());
   const assignments = new Map((await store.listAssignments()).map((row) => [row.engagementId, row.firmId]));
-  const suggestions = await store.listSuggestions();
-  const suggestionById = new Map(suggestions.map((row) => [row.engagementId, row]));
   const rows = [];
   for (const engagement of await listEngagements()) {
     if (assignments.get(engagement.id)) {
       continue;
     }
-    const stored = suggestionById.get(engagement.id) ?? null;
-    const live = stored ? null : await suggestFirmForEngagement(engagement, store);
-    const firmId = stored?.firmId ?? live?.firm.id ?? null;
-    const firm = firmId ? await store.getFirm(firmId) : null;
+    const suggestion = await currentFirmSuggestion(engagement.id, store);
     rows.push({
       engagement,
-      suggestion: firm
-        ? { firm, reason: stored?.reason ?? live?.reason ?? "Suggested firm." }
-        : null,
+      suggestion,
     });
   }
   return rows;
@@ -572,8 +627,9 @@ export async function loadFirmEngagementView(
   const firms = options?.firmStore ?? (await getFirmStore());
   const permits = (await agents.listPermits(engagement.id)).filter((row) => row.status === "active");
   const deliveries = await agents.listDeliveries(engagement.id);
-  const issue = await firms.getLetterIssue(engagement.id);
+  const issue = await ensureLetterIssueTracked(engagement, firms);
   const pricing = engagementPricing(engagement);
+  const commissionPercent = await effectiveCommissionRateForEngagement(engagement.id, firms);
   return {
     firmName: firm.name,
     engagementId: engagement.id,
@@ -586,8 +642,9 @@ export async function loadFirmEngagementView(
     signingMethod: engagement.signingMethod,
     agreementSent: Boolean(engagement.docusign.sentAt || engagement.signingMethod),
     agreementSigned: engagement.status === "executed",
-    letterIssuedAt: issue?.issuedAt ?? engagement.reservationLetter.sentAt,
-    letterIssuedBy: issue?.issuedByLabel ?? (engagement.reservationLetter.sentAt ? "Canaan Preserve" : null),
+    letterIssuedAt: issue?.issuedAt ?? null,
+    letterIssuedBy: issue?.issuedByLabel ?? null,
+    commissionPercent,
     letterReady:
       (engagement.status === "accepted" || engagement.status === "executed") &&
       engagement.reservationLetter.status !== "sent",
@@ -705,9 +762,8 @@ export async function firmCanDownloadLetter(email: string, engagementId: string)
     return false;
   }
   try {
-    await requireFirmEngagement(email, engagementId);
-    const issue = await (await getFirmStore()).getLetterIssue(engagementId);
-    return Boolean(issue?.issuedAt);
+    const { engagement } = await requireFirmEngagement(email, engagementId);
+    return letterIsIssued(engagement);
   } catch {
     return false;
   }
