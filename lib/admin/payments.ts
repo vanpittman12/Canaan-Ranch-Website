@@ -83,9 +83,9 @@ export function classifyPaymentStatus(input: {
   const total = input.totalAmt ?? 0;
   const balance = input.balance ?? total;
   const paid = input.amountPaid ?? 0;
-  const pretax = input.pretaxAmt ?? total;
-  const coveredByPayments = pretax > 0 && paid + 0.001 >= pretax;
-  if (coveredByPayments || (balance <= 0 && total > 0 && coveredByPayments)) {
+  // Paid only when the balance is cleared and real money was applied. A later
+  // refund that reopens the balance is not paid, even if payment lines remain.
+  if (balance <= 0 && total > 0 && paid > 0) {
     return "paid";
   }
   const today = input.today ?? businessDateOnly(new Date().toISOString());
@@ -94,10 +94,65 @@ export function classifyPaymentStatus(input: {
     return "overdue";
   }
   // A lower balance from credits alone is not a partial payment.
-  if (paid > 0) {
+  // A refund that restores the full balance is unpaid.
+  if (paid > 0 && balance + 0.001 < total) {
     return "partial";
   }
   return "unpaid";
+}
+
+function invoiceIdsOnPayment(payment: QboPayment) {
+  const ids: string[] = [];
+  for (const line of payment.Line ?? []) {
+    for (const txn of line.LinkedTxn ?? []) {
+      if (txn.TxnType === "Invoice" && !ids.includes(txn.TxnId)) {
+        ids.push(txn.TxnId);
+      }
+    }
+  }
+  return ids;
+}
+
+function appliedToInvoice(payment: QboPayment, invoiceId: string) {
+  return (payment.Line ?? [])
+    .filter((line) => lineLinksInvoice(line, invoiceId))
+    .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+}
+
+/**
+ * Split one payment's credit across the invoices it applies to, in proportion
+ * to each invoice's applied amount. Earlier invoices round to cents; the last
+ * invoice takes the remainder so the credits sum exactly to the credit lines.
+ */
+export function allocatePaymentCredit(payment: QboPayment) {
+  const invoiceIds = invoiceIdsOnPayment(payment);
+  const creditTotal = money(
+    (payment.Line ?? [])
+      .filter((line) => lineCreditIds(line).length > 0)
+      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0),
+  );
+  const applied = invoiceIds.map((invoiceId) => ({
+    invoiceId,
+    applied: money(appliedToInvoice(payment, invoiceId)),
+  }));
+  const appliedTotal = money(applied.reduce((sum, row) => sum + row.applied, 0));
+  let allocated = 0;
+  return applied.map((row, index) => {
+    const credited =
+      index === applied.length - 1
+        ? money(creditTotal - allocated)
+        : appliedTotal > 0
+          ? money((creditTotal * row.applied) / appliedTotal)
+          : 0;
+    allocated = money(allocated + credited);
+    return {
+      invoiceId: row.invoiceId,
+      applied: row.applied,
+      credited,
+      paid: money(row.applied - credited),
+      splitAcrossInvoices: invoiceIds.length > 1 && creditTotal > 0,
+    };
+  });
 }
 
 function lineLinksInvoice(
@@ -121,13 +176,14 @@ export function settleInvoiceLinks(
   invoice: QboInvoice,
   payments: QboPayment[],
   credits: QboCreditMemo[],
-): { payments: PaymentLine[]; amountPaid: number; creditedAmt: number } {
+): { payments: PaymentLine[]; amountPaid: number; creditedAmt: number; creditSplit: boolean } {
   const linkedPaymentIds = new Set(
     (invoice.LinkedTxn ?? []).filter((row) => row.TxnType === "Payment").map((row) => row.TxnId),
   );
   const lines: PaymentLine[] = [];
   let amountPaid = 0;
   let creditedAmt = 0;
+  let creditSplit = false;
   const creditsSeen = new Set<string>();
 
   for (const payment of payments) {
@@ -137,18 +193,18 @@ export function settleInvoiceLinks(
     if (!linked) {
       continue;
     }
-    const invoiceApplied = (payment.Line ?? [])
-      .filter((line) => lineLinksInvoice(line, invoice.Id))
-      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+    const share = allocatePaymentCredit(payment).find((row) => row.invoiceId === invoice.Id);
     const creditLines = (payment.Line ?? []).filter((line) => lineCreditIds(line).length > 0);
-    const creditOnPayment = creditLines.reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
     for (const line of creditLines) {
       for (const id of lineCreditIds(line)) {
         creditsSeen.add(id);
       }
     }
-    const credited = Math.min(invoiceApplied, creditOnPayment);
-    const paid = money(invoiceApplied - credited);
+    const credited = share?.credited ?? 0;
+    const paid = share?.paid ?? 0;
+    if (share?.splitAcrossInvoices) {
+      creditSplit = true;
+    }
     creditedAmt += credited;
     amountPaid += paid;
     if (paid > 0 && payment.TxnDate) {
@@ -178,6 +234,7 @@ export function settleInvoiceLinks(
     payments: lines.sort((a, b) => a.date.localeCompare(b.date)),
     amountPaid: money(amountPaid),
     creditedAmt: money(creditedAmt),
+    creditSplit,
   };
 }
 
@@ -200,7 +257,7 @@ export function paymentStatusLabel(
     label = "Paid";
   } else if ((today ?? businessDateOnly(new Date().toISOString())) > (snapshot.dueDate ?? "9999-12-31") && balance > 0) {
     label = "Overdue";
-  } else if (paid > 0) {
+  } else if (paid > 0 && balance + 0.001 < total) {
     label = "Partly paid";
   } else {
     label = "Unpaid";
@@ -263,7 +320,7 @@ export function snapshotFromInvoice(input: {
     totalTax,
     pretaxAmt: pretax.pretaxAmt,
     creditedAmt,
-    pretaxNeedsCheck: pretax.needsCheck,
+    pretaxNeedsCheck: pretax.needsCheck || settled.creditSplit,
     dueDate: input.invoice.DueDate ?? null,
     emailStatus: input.invoice.EmailStatus ?? null,
     payments,
@@ -456,7 +513,8 @@ export function paymentTotals(
     collectedThisYear: 0,
   };
   for (const snapshot of snapshots) {
-    if (snapshot.status === "voided" || snapshot.status === "paid") {
+    const cleared = snapshot.status === "voided" || ((snapshot.balance ?? 0) <= 0 && (snapshot.totalAmt ?? 0) > 0);
+    if (cleared) {
       // still count collections below
     } else if ((snapshot.balance ?? 0) > 0) {
       totals.outstanding += snapshot.balance ?? 0;
@@ -479,9 +537,14 @@ export function paymentTotals(
 }
 
 export function unpaidInvoices(snapshots: PaymentSnapshot[]) {
-  return snapshots.filter(
-    (row) => row.status === "unpaid" || row.status === "partial" || row.status === "overdue",
-  );
+  return snapshots.filter((row) => {
+    if (row.status === "voided") {
+      return false;
+    }
+    const balance = row.balance ?? row.totalAmt ?? 0;
+    const total = row.totalAmt ?? 0;
+    return !(balance <= 0 && total > 0);
+  });
 }
 
 export function openInvoiceUrl(invoiceId: string) {

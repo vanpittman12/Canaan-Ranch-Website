@@ -41,6 +41,7 @@ import { csvCell, toCsv } from "./admin/csv";
 import { exportCommissionsCsv, exportEngagementsCsv, exportInvoicesCsv } from "./admin/exports";
 import { loadEngagementHistory } from "./admin/history";
 import {
+  allocatePaymentCredit,
   classifyPaymentStatus,
   paymentLinesFromInvoice,
   paymentStatusLabel,
@@ -48,6 +49,7 @@ import {
   pretaxFromInvoice,
   refreshPaymentSnapshots,
   settleInvoiceLinks,
+  unpaidInvoices,
 } from "./admin/payments";
 import { commissionCents } from "./admin/commission";
 import { addFirm, addFirmUser, assignEngagementFirm, firmCommissionTotalsForUser } from "./agent/firms";
@@ -495,6 +497,99 @@ describe("admin oversight payments", () => {
     );
     expect(settled.creditedAmt).toBe(6000);
     expect(settled.amountPaid).toBe(6000);
+  });
+
+  it("splits one payment's credit across invoices in proportion to the amounts applied", () => {
+    const payment = {
+      Id: "p-split",
+      TotalAmt: 1000,
+      TxnDate: "2026-03-12",
+      Line: [
+        { Amount: 800, LinkedTxn: [{ TxnId: "A", TxnType: "Invoice" }] },
+        { Amount: 700, LinkedTxn: [{ TxnId: "B", TxnType: "Invoice" }] },
+        { Amount: 500, LinkedTxn: [{ TxnId: "C1", TxnType: "CreditMemo" }] },
+      ],
+    };
+    const shares = allocatePaymentCredit(payment);
+    expect(shares).toEqual([
+      { invoiceId: "A", applied: 800, credited: 266.67, paid: 533.33, splitAcrossInvoices: true },
+      { invoiceId: "B", applied: 700, credited: 233.33, paid: 466.67, splitAcrossInvoices: true },
+    ]);
+    expect(shares.reduce((sum, row) => sum + row.credited, 0)).toBe(500);
+    expect(shares.reduce((sum, row) => sum + row.paid, 0)).toBe(1000);
+
+    const even = allocatePaymentCredit({
+      Id: "p-even",
+      TotalAmt: 1500,
+      TxnDate: "2026-03-12",
+      Line: [
+        { Amount: 1000, LinkedTxn: [{ TxnId: "A", TxnType: "Invoice" }] },
+        { Amount: 1000, LinkedTxn: [{ TxnId: "B", TxnType: "Invoice" }] },
+        { Amount: 500, LinkedTxn: [{ TxnId: "C1", TxnType: "CreditMemo" }] },
+      ],
+    });
+    expect(even.map((row) => row.credited)).toEqual([250, 250]);
+    expect(even.every((row) => row.splitAcrossInvoices)).toBe(true);
+  });
+
+  it("treats a refunded invoice as unpaid and not owed", async () => {
+    expect(
+      classifyPaymentStatus({
+        voided: false,
+        totalAmt: 1000,
+        balance: 1000,
+        dueDate: "2099-01-01",
+        amountPaid: 1000,
+        pretaxAmt: 1000,
+      }),
+    ).toBe("unpaid");
+    expect(
+      paymentStatusLabel({
+        status: "unpaid",
+        amountPaid: 1000,
+        creditedAmt: 0,
+        balance: 1000,
+        totalAmt: 1000,
+        dueDate: "2099-01-01",
+      }),
+    ).toBe("Unpaid");
+    const refunded = {
+      deliveryId: "del-refund",
+      engagementId: "eng-refund",
+      qboInvoiceId: "88",
+      docNumber: "1088",
+      status: "unpaid" as const,
+      amountPaid: 1000,
+      dateLastPaid: "2026-03-01",
+      balance: 1000,
+      totalAmt: 1000,
+      totalTax: 0,
+      pretaxAmt: 1000,
+      creditedAmt: 0,
+      pretaxNeedsCheck: false,
+      dueDate: "2099-01-01",
+      emailStatus: "NotSet",
+      payments: [{ amount: 1000, date: "2026-03-01" }],
+      lastRefreshed: "2026-03-02T15:00:00.000Z",
+      lastError: null,
+    };
+    expect(unpaidInvoices([refunded]).map((row) => row.deliveryId)).toEqual(["del-refund"]);
+    expect(paymentTotals([refunded], new Date("2026-03-02T15:00:00.000Z")).outstanding).toBe(1000);
+
+    const { classifyCommission } = await import("./admin/commission");
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: {
+          id: "del-refund",
+          engagementId: "eng-refund",
+          status: "submitted",
+          invoiceStatus: "created",
+        } as never,
+        snapshot: refunded,
+        paidOut: false,
+      }),
+    ).toBe("pending");
   });
 
   it("labels the six credit and payment combinations", () => {
