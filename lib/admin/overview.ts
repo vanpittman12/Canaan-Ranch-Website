@@ -8,6 +8,9 @@ import { getDraftStore } from "../intake-drafts";
 import { businessDateOnly } from "../money";
 import { listEngagements } from "../store";
 import { capacityTotals, engagementExpirationDate } from "./capacity";
+import { loadSiteCapacityTotal } from "./settings";
+import { listCancelledEngagementIds } from "./lifecycle";
+import { backfillEngagementRateSnapshots } from "./rate-snapshots";
 import { commissionTotals, loadCommissionRows } from "./commission";
 import { paymentTotals } from "./payments";
 import { getAdminStore } from "./store";
@@ -35,7 +38,14 @@ export async function loadAdminOverview(now: Date = new Date()) {
   } catch (error) {
     console.error("[admin-oversight] letter issues load failed", error);
   }
-  const capacity = capacityTotals({ engagements, deliveries, issuedIds });
+  await backfillEngagementRateSnapshots();
+  const capacity = capacityTotals({
+    engagements,
+    deliveries,
+    issuedIds,
+    totalCapacity: await loadSiteCapacityTotal(),
+    cancelledIds: await listCancelledEngagementIds(),
+  });
   const commissions = firmsEnabled() ? await loadCommissionRows() : [];
   const admin = await getAdminStore();
   const snapshots = await admin.listSnapshots();

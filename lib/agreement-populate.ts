@@ -13,6 +13,7 @@ import {
   POPULATED_ZIP_LEVEL,
   populatedAgreementFilename,
 } from "./agreement-template";
+import { engagementRates } from "./agent/rates";
 import { brand, getSellerWitness } from "./brand";
 import { DOCUSIGN_ANCHORS } from "./docusign-anchors";
 import {
@@ -21,12 +22,15 @@ import {
   formatFormalDate,
   formatLongDate,
   numberToWords,
+  usdInWords,
 } from "./money";
 import type { Engagement } from "./types";
 
 const DOCUMENT_XML = "word/document.xml";
 const SAMPLE_COUNT = "seventeen (17)";
 const SAMPLE_TOTAL = "one hundred two thousand dollars ($102,000.00)";
+const SAMPLE_ADULT_RATE = "six thousand dollars ($6,000.00)";
+const SAMPLE_JUVENILE_FEE = "$3,000 for each Juvenile";
 const BUYER_ENTITY = "Responsible party entity name";
 const BUYER_CONTACT = "Contact name";
 const BUYER_STREET = "Street address";
@@ -77,7 +81,7 @@ export const AGREEMENT_UNMAPPED_GAPS = [
   "Buyer authorized agent name/company — Word only blanks Canaan Agent",
   "Donor company affiliation and project description — no Word blanks",
   "Buyer / seller witness emails — used for DocuSign routing, not printed in the file",
-  "Per GT Rate body text stays $6,000.00; an admin rate override updates only the Total Estimated Payment blank",
+  "When the adult or juvenile rate is not the blank-template default, those rate figures in the body are filled from the engagement snapshot",
 ] as const;
 
 export type PopulatedAgreement = {
@@ -131,10 +135,23 @@ export function buildAgreementDateStamps(engagement: Engagement): Array<[string,
   ];
 }
 
+export function formatAdultRatePhrase(rate: number) {
+  return `${usdInWords(rate)} (${formatAgreementUsd(rate)})`;
+}
+
+export function formatJuvenileRatePhrase(rate: number) {
+  return formatUsdPlain(rate);
+}
+
+function formatUsdPlain(amount: number) {
+  return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
 export function buildAgreementReplacements(engagement: Engagement): Array<[string, string]> {
   const { intake } = engagement;
   const economics = dealEconomics(intake);
-  return [
+  const rates = engagementRates(engagement);
+  const replacements: Array<[string, string]> = [
     [SAMPLE_TOTAL, formatEstimatedPayment(economics.total)],
     [SAMPLE_COUNT, formatReservedCount(economics.count)],
     [BUYER_ENTITY, intake.buyerLegalName],
@@ -145,6 +162,16 @@ export function buildAgreementReplacements(engagement: Engagement): Array<[strin
     [CANAAN_AGENT_BLANK, canaanAgentFill()],
     ...buildAgreementDateStamps(engagement),
   ];
+  if (rates.adultRate !== brand.defaultPerGtRate) {
+    replacements.push([SAMPLE_ADULT_RATE, formatAdultRatePhrase(rates.adultRate)]);
+  }
+  if (rates.juvenileRate !== brand.juvenileRate) {
+    replacements.push([
+      SAMPLE_JUVENILE_FEE,
+      `${formatJuvenileRatePhrase(rates.juvenileRate)} for each Juvenile`,
+    ]);
+  }
+  return replacements;
 }
 
 export function populateAgreementDocx(

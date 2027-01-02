@@ -1,7 +1,10 @@
+import { vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { applySubmit } from "./engagement";
 import {
   docusignSubmitWillUseLiveApi,
@@ -207,6 +210,8 @@ describe("intake submit DocuSign send", () => {
       submitSrc.indexOf("next = await sendDocuSignForEngagement(next)"),
     );
     expect(submitSrc).toContain("intake_submit");
+    expect(submitSrc).toContain("persistDocuSignSendResult");
+    expect(adminSrc).toContain("persistDocuSignSendResult");
     expect(adminSrc).toContain("shouldSendDocuSignOnSubmit");
     expect(adminSrc).toContain("resendDocuSign");
     expect(adminSrc).toContain("Persist Accept before DOCX populate");

@@ -1,7 +1,7 @@
 import { brand } from "../brand";
 import {
   isEmailNotifyEnabled,
-  newEngagementRecipients,
+  resolveNewEngagementRecipients,
   notifyFromAddress,
   publicAppOrigin,
   sendNotifyEmail,
@@ -79,7 +79,7 @@ export async function notifyVanInvoiceReady(input: {
     : "Invoice: not created yet — check admin.";
   const message: NewEngagementEmail = {
     from: notifyFromAddress(),
-    to: newEngagementRecipients(),
+    to: await resolveNewEngagementRecipients(),
     subject: `Delivery invoice ready — ${input.reference}`,
     text: [
       "A tortoise delivery was recorded. The QuickBooks invoice was created and was not emailed to the buyer.",
@@ -112,7 +112,7 @@ export async function notifyVanInvoiceReady(input: {
 export async function notifyVanProblem(subject: string, body: string, http?: NotifyHttp) {
   const message: NewEngagementEmail = {
     from: notifyFromAddress(),
-    to: newEngagementRecipients(),
+    to: await resolveNewEngagementRecipients(),
     subject,
     text: `${body}\n\n${brand.name}`,
     html: `<p>${escapeHtml(body)}</p>`,

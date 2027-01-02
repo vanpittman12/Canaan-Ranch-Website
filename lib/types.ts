@@ -30,6 +30,8 @@ export interface IntakeFields {
   buyerPhone: string;
   tortoiseCount: number;
   perGtRate: number;
+  /** Snapshot of the juvenile rate at intake. Missing on older records. */
+  juvenileRate?: number;
   relocationCounty: string;
   authorizedAgentName: string;
   authorizedAgentCompany: string;
@@ -108,6 +110,14 @@ export interface Engagement {
   executedAt: string | null;
   /** ISO timestamp when hidden from the admin review ledger. Null = visible. */
   archivedAt: string | null;
+  /** Strictly increasing save counter. Missing on older records means 0. */
+  revision?: number;
+  /** Set while a DocuSign send is in progress. Stale after about 10 minutes. */
+  docusignSendStartedAt?: string | null;
+  /** Unique token for the send that owns the in-progress marker. */
+  docusignSendToken?: string | null;
+  /** Set when the sent document rates do not match the saved deal, or an envelope could not be stored. */
+  adminSendFlag?: string | null;
 }
 
 export const STATUS_LABELS: Record<EngagementStatus, string> = {

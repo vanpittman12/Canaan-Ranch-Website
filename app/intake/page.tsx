@@ -6,11 +6,12 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { TemplateDownloadButton } from "@/components/template-download";
 import { brand } from "@/lib/brand";
+import { loadDefaultRates } from "@/lib/admin/settings";
 import { INTAKE_MINUTES, PREPARE_ITEMS } from "@/lib/intake-steps";
 import { formatUsd } from "@/lib/money";
 import { canonicalPath, OG_IMAGE } from "@/lib/site";
 
-export const dynamic = "force-static";
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Reserve capacity",
@@ -18,7 +19,8 @@ export const metadata: Metadata = {
   openGraph: { url: canonicalPath("/intake"), images: [OG_IMAGE] },
 };
 
-export default function IntakePage() {
+export default async function IntakePage() {
+  const rates = await loadDefaultRates();
   return (
     <>
       <SiteHeader />
@@ -37,7 +39,7 @@ export default function IntakePage() {
           <FwcBadge />
         </div>
         <p className="mt-3 text-sm text-muted">
-          {formatUsd(brand.defaultPerGtRate)} per adult · {formatUsd(brand.juvenileRate)} per
+          {formatUsd(rates.adultRate)} per adult · {formatUsd(rates.juvenileRate)} per
           juvenile
         </p>
         <div className="mt-6">
@@ -72,7 +74,7 @@ export default function IntakePage() {
         </p>
 
         <div className="surface-card mt-4 sm:p-8">
-          <IntakeForm />
+          <IntakeForm displayRates={rates} />
         </div>
       </main>
       <SiteFooter />

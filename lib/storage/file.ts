@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createEmptyEngagement, stampUpdated } from "./record";
+import { createEmptyEngagement, engagementRevision, stampUpdated } from "./record";
 import { normalizeEngagement, type StoredEngagement } from "./normalize";
 import { safeStoredName } from "./names";
 import type { EngagementStore } from "./types";
@@ -90,7 +90,23 @@ export const fileStore: EngagementStore = {
       if (index === -1) {
         throw new Error("Engagement not found.");
       }
-      items[index] = stampUpdated(next);
+      items[index] = stampUpdated(next, engagementRevision(items[index]));
+      await writeAll(items);
+      return items[index];
+    });
+  },
+
+  async saveEngagementIfUnchanged(next: Engagement, expectedRevision: number) {
+    return enqueueWrite(async () => {
+      const items = await readAll();
+      const index = items.findIndex((item) => item.id === next.id);
+      if (index === -1) {
+        throw new Error("Engagement not found.");
+      }
+      if (engagementRevision(items[index]) !== expectedRevision) {
+        return null;
+      }
+      items[index] = stampUpdated(next, expectedRevision);
       await writeAll(items);
       return items[index];
     });

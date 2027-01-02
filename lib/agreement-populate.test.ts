@@ -267,7 +267,7 @@ describe("Van’s Word agreement populate", () => {
     );
     const sendSrc = readFileSync(resolve(process.cwd(), "lib/docusign-send.ts"), "utf8");
     // Submit / Accept persist before DocuSign send so a 400 cannot roll back status.
-    expect(submitSrc).toContain("await saveEngagement(next)");
+    expect(submitSrc).toContain("applySubmit(current, method as SigningMethod)");
     expect(submitSrc).toContain("next = await sendDocuSignForEngagement(next)");
     expect(submitSrc.indexOf("Persist submit before populate")).toBeLessThan(
       submitSrc.indexOf("next = await sendDocuSignForEngagement(next)"),

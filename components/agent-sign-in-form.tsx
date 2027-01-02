@@ -17,6 +17,14 @@ export function AgentSignInForm() {
       {state.message ? (
         <p className="rounded-[12px] border border-line bg-cream px-4 py-3 text-sm text-ink">{state.message}</p>
       ) : null}
+      {state.testLink ? (
+        <p className="rounded-[12px] border border-line bg-cream px-4 py-3 text-sm text-ink">
+          Local test link:{" "}
+          <a className="break-all text-forest underline" href={state.testLink}>
+            {state.testLink}
+          </a>
+        </p>
+      ) : null}
       <label className="block" htmlFor="email">
         <span className="type-label">Email</span>
         <input

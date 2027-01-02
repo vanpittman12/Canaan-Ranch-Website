@@ -426,7 +426,7 @@ describe("wiring", () => {
 
   it("never addresses an alert to anything but the admin config", () => {
     const source = readFileSync("lib/intake-draft-api.ts", "utf8");
-    expect(source).toContain("to: notify.newEngagementRecipients()");
+    expect(source).toContain("to: await notify.resolveNewEngagementRecipients()");
     expect(readFileSync("lib/intake-drafts.ts", "utf8")).toContain("to: [...config.to]");
   });
 });

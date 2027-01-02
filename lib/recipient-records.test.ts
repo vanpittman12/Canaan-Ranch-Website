@@ -45,6 +45,8 @@ import AdminRecipientPage from "@/app/admin/recipient/page";
 import { AdminNav } from "@/components/admin-nav";
 import AdminRecipientPermitPage from "@/app/admin/recipient/permits/[id]/page";
 import AdminEndowmentPage from "@/app/admin/recipient/endowment/page";
+import AdminSettingsPage from "@/app/admin/settings/page";
+import { saveEndowmentSettingsAction } from "@/app/actions/settings";
 import { GET as adminExport } from "@/app/admin/recipient/export/route";
 import { GET as adminCsv } from "@/app/admin/recipient/endowment/csv/route";
 import FirmRecipientPage from "@/app/agent/recipient/page";
@@ -64,6 +66,8 @@ import {
   voidDelivery,
 } from "./agent/service";
 import { adminOversightEnabled, recipientRecordsEnabled } from "./feature-flags";
+import { listSettingsHistory } from "./admin/settings";
+import { resetAdminSettingsStoreForTests } from "./admin/settings-store";
 import { countAdultsRelocated } from "./recipient/adults";
 import { parseTabularText, parseXlsxBytes, recheckPreviewRows } from "./recipient/import";
 import { buildRecipientWorkbook } from "./recipient/export";
@@ -191,6 +195,7 @@ describe("recipient-site records", () => {
     resetFirmStoreForTests();
     resetRecipientStoreForTests();
     resetAdminStoreForTests();
+    resetAdminSettingsStoreForTests();
     resetFwcStoreForTests();
     resetQboMockState();
   });
@@ -592,8 +597,9 @@ describe("recipient-site records", () => {
   });
 
   it("keeps oversight and recipient records working together and separately", async () => {
-    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
     process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    process.env.ADMIN_SESSION_SECRET = "canaan-preserve-dev-session-secret";
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
     process.env.RECIPIENT_RECORDS_ENABLED = "false";
     expect(adminOversightEnabled()).toBe(true);
     expect(recipientRecordsEnabled()).toBe(false);
@@ -603,6 +609,7 @@ describe("recipient-site records", () => {
     expect(oversightOnly).not.toContain("Recipient records");
 
     process.env.ADMIN_OVERSIGHT_ENABLED = "false";
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
     process.env.RECIPIENT_RECORDS_ENABLED = "true";
     expect(adminOversightEnabled()).toBe(false);
     expect(recipientRecordsEnabled()).toBe(true);
@@ -614,6 +621,7 @@ describe("recipient-site records", () => {
     expect(renderToStaticMarkup(createElement(AdminNav, { current: "/admin" }))).toBe("");
 
     process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
     const both = renderToStaticMarkup(createElement(AdminNav, { current: "/admin" }));
     expect(both).toContain("Overview");
     expect(both).toContain("Recipient records");
@@ -621,6 +629,47 @@ describe("recipient-site records", () => {
       await AdminRecipientPage({ searchParams: Promise.resolve({}) }),
     );
     expect(recipientPage).toContain("Recipient-site records");
+    expect(both).toContain("Settings");
+  });
+
+  it("puts the endowment rate on Settings and keeps the arrival-date rate", async () => {
+    process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    process.env.ADMIN_SESSION_SECRET = "canaan-preserve-dev-session-secret";
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+    const setup = await twoFirms();
+    const settingsHtml = renderToStaticMarkup(await AdminSettingsPage());
+    expect(settingsHtml).toContain("Habitat endowment rate");
+    expect(settingsHtml).toContain("567.39");
+
+    await submitDelivery({
+      email: setup.userA.email,
+      permitId: setup.permitA.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+    });
+    const form = new FormData();
+    form.set("rate", "100.00");
+    form.set("overdueDays", "30");
+    const saved = await saveEndowmentSettingsAction({}, form);
+    expect(saved.message).toMatch(/arrived/);
+    const history = await listSettingsHistory();
+    expect(history.some((row) => row.settingKey === "endowment_rate" && row.oldValue === "567.39" && row.newValue === "100.00")).toBe(true);
+
+    await saveTortoiseRow({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      permitId: setup.permitA.id,
+      draft: draft("SET-1", "Male", "2027-01-01"),
+    });
+    const after = (await loadEndowmentOverview()).permits.find((row) => row.permitId === setup.permitA.id)!;
+    expect(after.owedCents).toBe(56739);
+
+    process.env.RECIPIENT_RECORDS_ENABLED = "false";
+    const oversightOnly = renderToStaticMarkup(await AdminSettingsPage());
+    expect(oversightOnly).toContain("Total capacity");
+    expect(oversightOnly).not.toContain("Save endowment rate");
   });
 
   it("applies migration 0009 on a fresh database and after 0008", async () => {

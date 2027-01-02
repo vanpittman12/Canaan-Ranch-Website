@@ -157,10 +157,12 @@ export function IntakeForm({
   engagementId,
   defaults,
   allowRateOverride = false,
+  displayRates,
 }: {
   engagementId?: string;
   defaults?: IntakeFields;
   allowRateOverride?: boolean;
+  displayRates?: { adultRate: number; juvenileRate: number };
 }) {
   const action = engagementId
     ? updateIntake.bind(null, engagementId)
@@ -192,7 +194,8 @@ export function IntakeForm({
     setStep(firstStepForErrors(state.fieldErrors ?? {}));
   }
   const count = Number(values.tortoiseCount);
-  const rate = defaults?.perGtRate ?? brand.defaultPerGtRate;
+  const rate = defaults?.perGtRate ?? displayRates?.adultRate ?? brand.defaultPerGtRate;
+  const juvenileDisplay = defaults?.juvenileRate ?? displayRates?.juvenileRate ?? brand.juvenileRate;
   const total = useMemo(
     () => estimatedPayment(Number.isFinite(count) ? count : 0, rate || 0),
     [count, rate],
@@ -564,8 +567,8 @@ export function IntakeForm({
           <h2 className="type-h2 text-forest">Reserved capacity</h2>
           <p className="mt-2 text-sm text-muted">
             How many gopher tortoises you are reserving. Adult versus juvenile is classified at
-            delivery. {formatUsd(brand.defaultPerGtRate)} per adult.{" "}
-            {formatUsd(brand.juvenileRate)} per juvenile. No deposits required.
+            delivery. {formatUsd(rate)} per adult.{" "}
+            {formatUsd(juvenileDisplay)} per juvenile. No deposits required.
           </p>
         </div>
         <div className="grid items-start gap-4 sm:grid-cols-2">
@@ -601,10 +604,10 @@ export function IntakeForm({
                 defaultValue={rate}
               />
             ) : (
-              <p className="field-control bg-cream">{formatUsd(brand.defaultPerGtRate)} per adult</p>
+              <p className="field-control bg-cream">{formatUsd(rate)} per adult</p>
             )}
             <p className="mt-1 text-sm text-muted">
-              {formatUsd(brand.juvenileRate)} per juvenile at delivery (all-in, not added to the
+              {formatUsd(juvenileDisplay)} per juvenile at delivery (all-in, not added to the
               adult rate).
             </p>
             {errors.perGtRate ? (
@@ -615,7 +618,7 @@ export function IntakeForm({
         <div className="rounded-[12px] border border-line bg-cream px-4 py-3 text-sm text-ink">
           Total estimated payment at the adult rate: <strong>{formatUsd(total)}</strong> (
           {Number.isFinite(count) ? count : 0} × {formatUsd(rate || 0)} per adult). A juvenile
-          classified at delivery is {formatUsd(brand.juvenileRate)} total, not in addition to the
+          classified at delivery is {formatUsd(juvenileDisplay)} total, not in addition to the
           adult rate.
         </div>
       </section>
@@ -807,7 +810,7 @@ export function IntakeForm({
             ["Adult rate", `${formatUsd(rate)} per adult`],
             [
               "Juvenile rate",
-              `${formatUsd(brand.juvenileRate)} per juvenile (all-in, not added to the adult rate)`,
+              `${formatUsd(juvenileDisplay)} per juvenile (all-in, not added to the adult rate)`,
             ],
             ["Deposits", "None required"],
           ]}

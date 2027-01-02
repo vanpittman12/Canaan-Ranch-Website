@@ -274,9 +274,9 @@ describe("firm commission calculation", () => {
     );
     expect(detailHtml).toContain("Your commission: 7% · pending $0 · owed $420 · paid $0");
     expect(detailHtml).not.toContain("Commission pending");
-    expect(viewA.engagementId).not.toBe(b.engagement.id);
-    expect(viewA.payments?.invoices.map((row) => row.invoiceId)).toEqual(["31"]);
-    expect(viewA.deliveries.map((row) => row.id)).not.toContain("del-b");
+    expect(viewA.engagementId).toBe(a.engagement.id);
+    expect(viewA.payments?.invoices.map((invoice) => invoice.invoiceId)).toEqual(["31"]);
+    expect(viewA.deliveries.map((delivery) => delivery.id)).toEqual(["del-a"]);
     await expect(loadFirmEngagementView(a.user.email, b.engagement.id)).rejects.toThrow(/Not found/);
 
     await assignEngagementFirm({ engagementId: a.engagement.id, firmId: b.firm.id });

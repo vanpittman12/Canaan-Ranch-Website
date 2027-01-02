@@ -7,6 +7,11 @@ import { describeDocuSignSeam } from "@/lib/docusign";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
 import { adminOversightEnabled, firmsEnabled, qboSetupEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 import { AdminNav } from "@/components/admin-nav";
+import { capacityTotals } from "@/lib/admin/capacity";
+import { listCancelledEngagementIds } from "@/lib/admin/lifecycle";
+import { loadSiteCapacityTotal } from "@/lib/admin/settings";
+import { getAgentStore } from "@/lib/agent/store";
+import { getFirmStore } from "@/lib/agent/firm-store";
 import { notFound } from "next/navigation";
 import { listEngagements } from "@/lib/store";
 import { isAwaitingSellerSignature, reviewLedgerItems } from "@/lib/engagement";
@@ -32,6 +37,20 @@ export default async function AdminQueuePage({
   const showHidden = archived === "1";
   const filter = (status ?? "all") as EngagementStatus | "all";
   const engagements = await listEngagements();
+  const deliveries = qboSetupEnabled() ? await (await getAgentStore()).listAllDeliveries() : [];
+  let issuedIds: string[] = [];
+  try {
+    issuedIds = await (await getFirmStore()).listIssuedEngagementIds();
+  } catch {
+    issuedIds = [];
+  }
+  const capacity = capacityTotals({
+    engagements,
+    deliveries,
+    issuedIds,
+    totalCapacity: await loadSiteCapacityTotal(),
+    cancelledIds: await listCancelledEngagementIds(),
+  });
   const ledger = reviewLedgerItems(engagements, { includeHidden: showHidden });
   const visible =
     showHidden || filter === "all"
@@ -72,6 +91,12 @@ export default async function AdminQueuePage({
         </div>
 
         <AdminNav current="/admin/queue" />
+        {capacity.overCapacity ? (
+          <p className="mt-4 rounded-[12px] border border-terracotta/30 bg-white px-4 py-3 text-sm text-terracotta">
+            Over capacity. This is informational only and does not block review, DocuSign, or
+            deliveries.
+          </p>
+        ) : null}
         <div className="pill-row mt-8">
           <FilterLink href="/admin/queue" active={!showHidden && filter === "all"} label="All" />
           {(

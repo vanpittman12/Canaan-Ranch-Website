@@ -8,6 +8,8 @@ const LINKS = [
   { href: "/admin/payments", label: "Payments" },
   { href: "/admin/drafts", label: "Unfinished intakes" },
   { href: "/admin/exports", label: "Accountant files" },
+  { href: "/admin/settings", label: "Settings" },
+  { href: "/admin/sessions", label: "Sessions" },
 ];
 
 export function AdminNav({ current }: { current?: string }) {

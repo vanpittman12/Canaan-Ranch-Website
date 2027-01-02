@@ -18,11 +18,13 @@ import {
 import { persistExecutedAgreement } from "@/lib/executed-agreement";
 import { persistReservationLetter } from "@/lib/reservation-letter-persist";
 import { persistAndNotifyNewEngagement } from "@/lib/notify";
+import { SEND_IN_PROGRESS, sendInProgress } from "@/lib/admin/lock";
 import {
   createEngagementRecord,
   getEngagement,
   putUpload,
   saveEngagement,
+  updateEngagement,
 } from "@/lib/store";
 import { hasPdfMagicBytes } from "@/lib/http";
 import { originalFileName } from "@/lib/storage/names";
@@ -83,9 +85,18 @@ export async function createEngagement(
   }
   await recordRateLimitHit(limitKey, INTAKE_SUBMIT_RULE);
 
-  const engagement = await persistAndNotifyNewEngagement(() =>
-    createEngagementRecord(publicIntakeFields(parsed.data)),
-  );
+  const { adminOversightEnabled } = await import("@/lib/feature-flags");
+  const engagement = await persistAndNotifyNewEngagement(async () => {
+    if (!adminOversightEnabled()) {
+      return createEngagementRecord(publicIntakeFields(parsed.data));
+    }
+    const { loadDefaultRates } = await import("@/lib/admin/settings");
+    const { snapshotRatesAtIntake } = await import("@/lib/admin/rate-snapshots");
+    const rates = await loadDefaultRates();
+    const created = await createEngagementRecord(publicIntakeFields(parsed.data, rates));
+    await snapshotRatesAtIntake(created);
+    return (await getEngagement(created.id)) ?? created;
+  });
   // Mark the visitor's autosaved draft completed. Never throws.
   await completeDraftSafely(formData.get(INTAKE_DRAFT_FORM_FIELD), engagement.id);
   redirect(`/engagements/${engagement.id}`);
@@ -112,10 +123,31 @@ export async function updateIntake(
     };
   }
 
-  await saveEngagement({
-    ...engagement,
-    intake: publicIntakeFields(parsed.data),
-  });
+  try {
+    await updateEngagement(engagementId, (current) => {
+      if (!canCustomerEdit(current.status)) {
+        throw new EngagementError("This engagement can no longer be edited.");
+      }
+      if (sendInProgress(current)) {
+        throw new EngagementError(SEND_IN_PROGRESS);
+      }
+      return {
+        ...current,
+        intake: {
+          ...publicIntakeFields(parsed.data, {
+            adultRate: current.intake.perGtRate,
+            juvenileRate: current.intake.juvenileRate,
+          }),
+          perGtRate: current.intake.perGtRate,
+          juvenileRate: current.intake.juvenileRate,
+        },
+      };
+    });
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Unable to save this engagement.",
+    };
+  }
   revalidatePath(`/engagements/${engagementId}`);
   redirect(`/engagements/${engagementId}`);
 }
@@ -136,19 +168,22 @@ export async function submitEngagement(
   }
 
   try {
-    let next = applySubmit(engagement, method as SigningMethod);
     // Persist submit before populate + DocuSign so a Worker CPU limit or
     // DocuSign 400 does not roll the engagement back to Draft.
-    await saveEngagement(next);
+    let next = await updateEngagement(engagementId, (current) =>
+      applySubmit(current, method as SigningMethod),
+    );
     if (shouldSendDocuSignOnSubmit(next)) {
       try {
         next = await sendDocuSignForEngagement(next);
-        await saveEngagement(next);
+        const { persistDocuSignSendResult } = await import("@/lib/docusign-merge");
+        next = await persistDocuSignSendResult(engagementId, next);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Unable to send DocuSign envelope.";
-        next = recordDocuSignSendFailure(next, message, "intake_submit");
-        await saveEngagement(next);
+        const failed = recordDocuSignSendFailure(next, message, "intake_submit");
+        const { persistDocuSignSendResult } = await import("@/lib/docusign-merge");
+        next = await persistDocuSignSendResult(engagementId, failed);
       }
     }
   } catch (error) {

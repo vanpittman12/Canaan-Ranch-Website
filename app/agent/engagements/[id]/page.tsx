@@ -5,7 +5,9 @@ import { issueFirmReservationLetter, requireAgent } from "@/app/actions/agent";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { FirmError, loadFirmEngagementView } from "@/lib/agent/firms";
-import { firmsEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, firmsEnabled } from "@/lib/feature-flags";
+import { loadFirmProposalView } from "@/lib/admin/proposals";
+import { FirmRateProposalForm } from "@/components/firm-rate-proposal-form";
 import { formatUsd } from "@/lib/money";
 import { STATUS_LABELS } from "@/lib/types";
 
@@ -30,6 +32,10 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
     }
     throw error;
   }
+  const proposalView =
+    adminOversightEnabled() && firmsEnabled()
+      ? await loadFirmProposalView(session.email, id)
+      : null;
 
   return (
     <div className="min-h-screen bg-paper">
@@ -54,6 +60,15 @@ export default async function FirmEngagementPage({ params }: { params: Promise<{
               : ""}
           </p>
         </section>
+
+        {proposalView ? (
+          <FirmRateProposalForm
+            engagementId={view.engagementId}
+            open={proposalView.open}
+            history={proposalView.history}
+            canPropose={proposalView.canPropose}
+          />
+        ) : null}
 
         <section className="surface-card mt-6">
           <h2 className="type-h2 text-forest">Status</h2>

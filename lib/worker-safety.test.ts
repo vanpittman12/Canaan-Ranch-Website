@@ -48,9 +48,11 @@ describe("Worker-safe public routes", () => {
   });
 
   it("keeps marketing pages static and restores privacy/terms stubs", () => {
-    for (const page of [landing, intake, terms]) {
+    for (const page of [landing, terms]) {
       expect(page).toContain('export const dynamic = "force-static"');
     }
+    expect(intake).toContain('export const dynamic = "force-dynamic"');
+    expect(intake).toContain("displayRates={rates}");
     expect(privacy).toContain('export const dynamic = "force-dynamic"');
     expect(privacy).toContain("agentPortalEnabled()");
     expect(privacy).toContain("await connection()");
@@ -79,7 +81,7 @@ describe("Worker-safe public routes", () => {
 
   it("mounts intake Effective/Expiration preview after hydration, not in static HTML", () => {
     const intakeForm = read("components/intake-form.tsx");
-    expect(intake).toContain('export const dynamic = "force-static"');
+    expect(intake).toContain('export const dynamic = "force-dynamic"');
     expect(intakeForm).toContain("function IntakeAgreementDates()");
     expect(intakeForm).toContain("setPreview(agreementDatePreview())");
     expect(intakeForm).not.toContain("const datePreview = agreementDatePreview()");

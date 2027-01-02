@@ -138,7 +138,7 @@ export async function runIntakeDraftSweep(now = Date.now()): Promise<SweepSummar
     now,
     config: {
       from: notify.notifyFromAddress(),
-      to: notify.newEngagementRecipients(),
+      to: await notify.resolveNewEngagementRecipients(),
       adminUrl: `${notify.publicAppOrigin()}/admin/drafts`,
     },
   });

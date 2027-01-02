@@ -1,5 +1,5 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { createEmptyEngagement, stampUpdated } from "./record";
+import { createEmptyEngagement } from "./record";
 import { parseStoredEngagement } from "./normalize";
 import { uploadObjectKey } from "./names";
 import type { EngagementStore } from "./types";
@@ -36,6 +36,10 @@ type WorkerEnv = {
 };
 
 let schemaReady = false;
+
+export function resetCloudflareSchemaForTests() {
+  schemaReady = false;
+}
 
 async function bindings() {
   const { env } = await getCloudflareContext({ async: true });
@@ -111,23 +115,64 @@ export const cloudflareStore: EngagementStore = {
   async saveEngagement(next: Engagement) {
     const { db } = await bindings();
     await ensureSchema(db);
-    const updated = stampUpdated(next);
+    const updatedAt = new Date().toISOString();
+    const payload = JSON.stringify({ ...next, updatedAt });
     const result = await db
       .prepare(
-        `UPDATE engagements SET reference = ?, status = ?, updated_at = ?, payload = ? WHERE id = ?`,
+        `UPDATE engagements
+         SET reference = ?, status = ?, updated_at = ?,
+             payload = json_set(?, '$.revision', COALESCE(json_extract(payload, '$.revision'), 0) + 1, '$.updatedAt', ?)
+         WHERE id = ?`,
       )
-      .bind(
-        updated.reference,
-        updated.status,
-        updated.updatedAt,
-        JSON.stringify(updated),
-        updated.id,
-      )
+      .bind(next.reference, next.status, updatedAt, payload, updatedAt, next.id)
       .run();
     if (!result.success || result.meta?.changes === 0) {
       throw new Error("Engagement not found.");
     }
-    return updated;
+    const saved = await this.getEngagement(next.id);
+    if (!saved) {
+      throw new Error("Engagement not found.");
+    }
+    return saved;
+  },
+
+  async saveEngagementIfUnchanged(next: Engagement, expectedRevision: number) {
+    const { db } = await bindings();
+    await ensureSchema(db);
+    const updatedAt = new Date().toISOString();
+    const payload = JSON.stringify({ ...next, updatedAt });
+    const result = await db
+      .prepare(
+        `UPDATE engagements
+         SET reference = ?, status = ?, updated_at = ?,
+             payload = json_set(?, '$.revision', COALESCE(json_extract(payload, '$.revision'), 0) + 1, '$.updatedAt', ?)
+         WHERE id = ? AND COALESCE(json_extract(payload, '$.revision'), 0) = ?`,
+      )
+      .bind(
+        next.reference,
+        next.status,
+        updatedAt,
+        payload,
+        updatedAt,
+        next.id,
+        expectedRevision,
+      )
+      .run();
+    if (!result.success) {
+      throw new Error("Engagement not found.");
+    }
+    if (!result.meta?.changes) {
+      const current = await this.getEngagement(next.id);
+      if (!current) {
+        throw new Error("Engagement not found.");
+      }
+      return null;
+    }
+    const saved = await this.getEngagement(next.id);
+    if (!saved) {
+      throw new Error("Engagement not found.");
+    }
+    return saved;
   },
 
   async putUpload(storedName: string, bytes: Uint8Array) {

@@ -18,7 +18,7 @@ import {
   submitDelivery,
 } from "@/lib/agent/service";
 import { AGENT_LINK_GENERIC_MESSAGE, notifyAgentSignInLink } from "@/lib/agent/notify";
-import { canShowAgentDevLink } from "@/lib/agent/dev-link";
+import { agentDevConfirmUrl, canShowAgentDevLink, originFromRequestHeaders } from "@/lib/agent/dev-link";
 import {
   clientKey,
   rateLimitStatus,
@@ -28,6 +28,7 @@ import {
 export type AgentActionState = {
   error?: string;
   message?: string;
+  testLink?: string;
   saved?: { id: string; deliveryDate: string; adults: number; juveniles: number };
 };
 
@@ -71,7 +72,10 @@ export async function requestAgentLink(
   }
   const state: AgentActionState = { message: result.message };
   if (result.token && canShowAgentDevLink()) {
-    state.message = `${result.message} Local test link: /agent/confirm?token=${result.token}`;
+    const origin = originFromRequestHeaders(await headers());
+    if (origin) {
+      state.testLink = agentDevConfirmUrl(origin, result.token);
+    }
   }
   return state;
 }

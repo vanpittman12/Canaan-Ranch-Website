@@ -97,11 +97,15 @@ export const intakeSchema = z.object({
 export type IntakeInput = z.infer<typeof intakeSchema>;
 
 /** Public create/update ignore posted rate and any posted Canaan witness. */
-export function publicIntakeFields(input: IntakeInput): IntakeFields {
+export function publicIntakeFields(
+  input: IntakeInput,
+  rates?: { adultRate?: number; juvenileRate?: number },
+): IntakeFields {
   const witness = getSellerWitness();
   return {
     ...input,
-    perGtRate: brand.defaultPerGtRate,
+    perGtRate: rates?.adultRate ?? brand.defaultPerGtRate,
+    ...(rates?.juvenileRate != null ? { juvenileRate: rates.juvenileRate } : {}),
     sellerWitnessName: witness.name,
     sellerWitnessEmail: witness.email,
   };
