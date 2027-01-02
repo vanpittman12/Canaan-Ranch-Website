@@ -6,7 +6,7 @@ import { RefreshPaymentsForm } from "@/components/refresh-payments-form";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { getAgentStore } from "@/lib/agent/store";
-import { formatUsdAmount, openInvoiceUrl, paymentTotals, unpaidInvoices } from "@/lib/admin/payments";
+import { formatUsdAmount, openInvoiceUrl, paymentStatusLabel, paymentTotals, unpaidInvoices } from "@/lib/admin/payments";
 import { getAdminStore } from "@/lib/admin/store";
 import { PAYMENT_STATUS_LABELS, type PaymentStatus } from "@/lib/admin/types";
 import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
@@ -114,7 +114,7 @@ export default async function AdminPaymentsPage({
                   · Invoice {row.docNumber ?? row.qboInvoiceId}
                 </p>
                 <p className="text-muted">
-                  {engagement?.intake.buyerLegalName} · {PAYMENT_STATUS_LABELS[row.status]} · balance{" "}
+                  {engagement?.intake.buyerLegalName} · {paymentStatusLabel(row)} · balance{" "}
                   {formatUsdAmount(row.balance ?? 0)}
                   {row.dueDate ? ` · due ${row.dueDate}` : ""}
                 </p>

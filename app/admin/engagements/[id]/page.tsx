@@ -17,9 +17,8 @@ import { brand } from "@/lib/brand";
 import { formatEastern } from "@/lib/agent/dates";
 import { listAdminDocuments } from "@/lib/admin/documents";
 import { loadEngagementHistory } from "@/lib/admin/history";
-import { formatUsdAmount, openInvoiceUrl } from "@/lib/admin/payments";
+import { formatUsdAmount, openInvoiceUrl, paymentStatusLabel } from "@/lib/admin/payments";
 import { getAdminStore } from "@/lib/admin/store";
-import { PAYMENT_STATUS_LABELS } from "@/lib/admin/types";
 import { getAgentStore } from "@/lib/agent/store";
 import { describeDocuSignSeam } from "@/lib/docusign";
 import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
@@ -243,7 +242,7 @@ export default async function AdminEngagementPage({
                       return (
                         <li key={row.deliveryId} className="rounded-[12px] border border-line p-3">
                           <p className="font-medium">
-                            Invoice {row.docNumber ?? row.qboInvoiceId} · {PAYMENT_STATUS_LABELS[row.status]}
+                            Invoice {row.docNumber ?? row.qboInvoiceId} · {paymentStatusLabel(row)}
                           </p>
                           <p className="text-muted">
                             Paid {formatUsdAmount(row.amountPaid)} · balance {formatUsdAmount(row.balance ?? 0)}

@@ -56,13 +56,22 @@ CREATE TABLE IF NOT EXISTS payment_refresh_state (
   last_error TEXT
 );
 
--- Order-safe if 0007 has not run yet. Payouts are not reversed or voided here,
--- so one invoice id can appear on only one payout row.
+-- Order-safe if 0007 has not run yet. Claims use a primary key on invoice_id
+-- so a second payout for the same invoice fails without requiring a unique
+-- index on older payout-link rows.
 CREATE TABLE IF NOT EXISTS firm_commission_payout_invoices (
   payout_id TEXT NOT NULL,
   invoice_id TEXT NOT NULL,
   PRIMARY KEY (payout_id, invoice_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS firm_commission_payout_invoices_invoice
-  ON firm_commission_payout_invoices(invoice_id);
+CREATE TABLE IF NOT EXISTS firm_commission_invoice_claims (
+  invoice_id TEXT PRIMARY KEY,
+  payout_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO firm_commission_invoice_claims (invoice_id, payout_id, created_at)
+SELECT invoice_id, MIN(payout_id), '1970-01-01T00:00:00.000Z'
+FROM firm_commission_payout_invoices
+GROUP BY invoice_id;

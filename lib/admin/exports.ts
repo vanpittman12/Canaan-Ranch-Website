@@ -2,7 +2,7 @@ import { getAgentStore } from "../agent/store";
 import { listEngagements } from "../store";
 import { inDateRange, toCsv } from "./csv";
 import { getAdminStore } from "./store";
-import { PAYMENT_STATUS_LABELS } from "./types";
+import { paymentStatusLabel } from "./payments";
 import { COMMISSION_STATE_LABELS, loadCommissionRows } from "./commission";
 
 export async function exportEngagementsCsv(from: string | null, to: string | null) {
@@ -100,7 +100,7 @@ export async function exportInvoicesCsv(from: string | null, to: string | null) 
           byId.get(row.engagementId)?.reference ?? row.engagementId,
           byId.get(row.engagementId)?.intake.buyerLegalName ?? "",
           row.invoiceDocNumber ?? row.invoiceId,
-          snapshot ? PAYMENT_STATUS_LABELS[snapshot.status] : "Not refreshed",
+          snapshot ? paymentStatusLabel(snapshot) : "Not refreshed",
           snapshot?.amountPaid ?? "",
           snapshot?.balance ?? row.invoiceBalance,
           snapshot?.dueDate ?? "",

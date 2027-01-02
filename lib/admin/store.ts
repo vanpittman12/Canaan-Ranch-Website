@@ -181,7 +181,22 @@ export function createD1AdminStore(db: D1Binding): AdminOversightStore {
     if (d1Ready.has(db)) {
       return;
     }
-    await db.batch(ADMIN_OVERSIGHT_SCHEMA.map((sql) => db.prepare(sql)));
+    await db.batch(
+      ADMIN_OVERSIGHT_SCHEMA.filter((sql) => !sql.startsWith("INSERT OR IGNORE")).map((sql) => db.prepare(sql)),
+    );
+    const payoutLinks = await db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'firm_commission_payout_invoices'`)
+      .first();
+    if (payoutLinks) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO firm_commission_invoice_claims (invoice_id, payout_id, created_at)
+           SELECT invoice_id, MIN(payout_id), '1970-01-01T00:00:00.000Z'
+           FROM firm_commission_payout_invoices
+           GROUP BY invoice_id`,
+        )
+        .run();
+    }
     for (const column of [
       "total_tax REAL",
       "pretax_amt REAL",

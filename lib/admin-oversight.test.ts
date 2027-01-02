@@ -43,19 +43,22 @@ import { loadEngagementHistory } from "./admin/history";
 import {
   classifyPaymentStatus,
   paymentLinesFromInvoice,
+  paymentStatusLabel,
   paymentTotals,
   pretaxFromInvoice,
   refreshPaymentSnapshots,
+  settleInvoiceLinks,
 } from "./admin/payments";
 import { commissionCents } from "./admin/commission";
 import { addFirm, addFirmUser, assignEngagementFirm, firmCommissionTotalsForUser } from "./agent/firms";
 import { filterEngagements, parseEngagementFilters } from "./admin/search";
 import { createD1AdminStore, getAdminStore, resetAdminStoreForTests } from "./admin/store";
+import { createD1FirmStore } from "./agent/firm-store";
 import { ADMIN_OVERSIGHT_SCHEMA } from "./admin/schema";
 import { resetAgentStoreForTests, getAgentStore } from "./agent/store";
 import type { DeliveryRecord } from "./agent/types";
 import { encryptSecret } from "./qbo/crypto";
-import { getQboMockState, recordMockCredit, recordMockPayment, resetQboMockState } from "./qbo/mock";
+import { getQboMockState, recordMockCredit, recordMockDirectCredit, recordMockPayment, resetQboMockState } from "./qbo/mock";
 import { resetStoreCache } from "./storage/resolve";
 import { createEngagementRecord, saveEngagement } from "./store";
 import { emptyReservationLetter, type IntakeFields } from "./types";
@@ -200,6 +203,7 @@ function sqliteD1() {
         all(...args: unknown[]): Record<string, unknown>[];
         run(...args: unknown[]): { changes: number | bigint };
       };
+      exec(sql: string): void;
     };
   };
   const db = new DatabaseSync(":memory:");
@@ -221,11 +225,18 @@ function sqliteD1() {
   return {
     prepare: (sql: string) => make(sql),
     batch: async (statements: Stmt[]) => {
-      const results = [];
-      for (const statement of statements) {
-        results.push(await statement.run());
+      db.exec("BEGIN");
+      try {
+        const results = [];
+        for (const statement of statements) {
+          results.push(await statement.run());
+        }
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
       }
-      return results;
     },
     exec: (sql: string) => db.prepare(sql).run(),
   };
@@ -452,22 +463,88 @@ describe("admin oversight payments", () => {
     expect(snapshot?.creditedAmt).toBe(6000);
     expect(snapshot?.status).not.toBe("paid");
     expect(snapshot?.balance).toBe(0);
+    expect(paymentStatusLabel(snapshot!)).toBe("Credited");
+  });
+
+  it("still reads a credit memo linked directly on the invoice", async () => {
+    const seeded = await seedInvoice({ amount: 6000 });
+    recordMockDirectCredit(seeded.invoice!.Id, 6000, "2026-03-11");
+    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-20T16:00:00.000Z") });
+    const snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
+    expect(snapshot?.amountPaid).toBe(0);
+    expect(snapshot?.creditedAmt).toBe(6000);
+    expect(paymentStatusLabel(snapshot!)).toBe("Credited");
+  });
+
+  it("splits a payment that applies both a credit memo and cash", () => {
+    const invoice = { Id: "1", SyncToken: "0", TotalAmt: 12000, Balance: 0, LinkedTxn: [{ TxnId: "p1", TxnType: "Payment" }] };
+    const settled = settleInvoiceLinks(
+      invoice,
+      [
+        {
+          Id: "p1",
+          TotalAmt: 6000,
+          TxnDate: "2026-03-12",
+          Line: [
+            { Amount: 12000, LinkedTxn: [{ TxnId: "1", TxnType: "Invoice" }] },
+            { Amount: 6000, LinkedTxn: [{ TxnId: "c1", TxnType: "CreditMemo" }] },
+          ],
+        },
+      ],
+      [],
+    );
+    expect(settled.creditedAmt).toBe(6000);
+    expect(settled.amountPaid).toBe(6000);
+  });
+
+  it("labels the six credit and payment combinations", () => {
+    const base = {
+      status: "unpaid" as const,
+      totalAmt: 18000,
+      dueDate: "2026-04-01",
+    };
+    expect(paymentStatusLabel({ ...base, creditedAmt: 6000, amountPaid: 0, balance: 12000 }, "2026-03-01")).toBe(
+      "Unpaid · $6,000.00 credited",
+    );
+    expect(
+      paymentStatusLabel({ ...base, totalAmt: 12000, creditedAmt: 12000, amountPaid: 0, balance: 0 }, "2026-03-01"),
+    ).toBe("Credited");
+    expect(
+      paymentStatusLabel({ ...base, totalAmt: 12000, creditedAmt: 6000, amountPaid: 6000, balance: 0 }, "2026-03-01"),
+    ).toBe("Paid · $6,000.00 credited");
+    expect(
+      paymentStatusLabel({ ...base, totalAmt: 12000, creditedAmt: 6000, amountPaid: 3000, balance: 3000 }, "2026-03-01"),
+    ).toBe("Partly paid · $6,000.00 credited");
+    expect(
+      paymentStatusLabel(
+        { ...base, totalAmt: 12000, creditedAmt: 6000, amountPaid: 0, balance: 6000, dueDate: "2026-01-01" },
+        "2026-03-01",
+      ),
+    ).toBe("Overdue · $6,000.00 credited");
+    expect(
+      paymentStatusLabel(
+        { ...base, totalAmt: 12000, creditedAmt: 6000, amountPaid: 3000, balance: 3000, dueDate: "2026-01-01" },
+        "2026-03-01",
+      ),
+    ).toBe("Overdue · $6,000.00 credited");
   });
 
   it("keeps a partial credit unpaid until the rest is paid", async () => {
     const seeded = await seedInvoice({ amount: 6000 });
     recordMockCredit(seeded.invoice!.Id, 2000, "2026-03-11");
-    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-20T16:00:00.000Z") });
+    await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-12T16:00:00.000Z") });
     let snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
     expect(snapshot?.creditedAmt).toBe(2000);
     expect(snapshot?.amountPaid).toBe(0);
-    expect(snapshot?.status).not.toBe("paid");
+    expect(snapshot?.status).toBe("unpaid");
+    expect(paymentStatusLabel(snapshot!, "2026-03-12")).toBe("Unpaid · $2,000.00 credited");
     recordMockPayment(seeded.invoice!.Id, 4000, "2026-03-12");
     await refreshPaymentSnapshots({ force: true, now: new Date("2026-03-21T16:00:00.000Z") });
     snapshot = await (await getAdminStore()).getSnapshot(seeded.delivery.id);
     expect(snapshot?.amountPaid).toBe(4000);
     expect(snapshot?.creditedAmt).toBe(2000);
     expect(snapshot?.balance).toBe(0);
+    expect(paymentStatusLabel(snapshot!)).toBe("Paid · $2,000.00 credited");
   });
 
   it("computes pre-tax from line amounts when TotalTax is missing", () => {
@@ -766,5 +843,62 @@ describe("admin oversight attention, notes, search, history, documents, csv, acc
     });
     expect((await pr82Store.getRefreshState()).lastAttemptAt).toBe("2026-01-01T00:00:00.000Z");
     expect(statements.length).toBeGreaterThan(0);
+
+    const dupes = sqliteD1();
+    await apply(dupes, ["migrations/0007_agent_firms.sql"]);
+    await dupes
+      .prepare(
+        `INSERT INTO firm_commission_payouts (id, firm_id, amount_cents, paid_date, reference, note, created_by, created_at)
+         VALUES ('p1', 'f1', 100, '2026-03-01', NULL, NULL, 'admin', '2026-03-01T00:00:00.000Z')`,
+      )
+      .run();
+    await dupes
+      .prepare(
+        `INSERT INTO firm_commission_payouts (id, firm_id, amount_cents, paid_date, reference, note, created_by, created_at)
+         VALUES ('p2', 'f1', 100, '2026-03-02', NULL, NULL, 'admin', '2026-03-02T00:00:00.000Z')`,
+      )
+      .run();
+    await dupes.prepare(`INSERT INTO firm_commission_payout_invoices (payout_id, invoice_id) VALUES ('p1', 'dup-1')`).run();
+    await dupes.prepare(`INSERT INTO firm_commission_payout_invoices (payout_id, invoice_id) VALUES ('p2', 'dup-1')`).run();
+    await apply(dupes, ["migrations/0008_admin_oversight.sql"]);
+    await apply(dupes, ["migrations/0008_admin_oversight.sql"]);
+    const claims = await dupes.prepare(`SELECT invoice_id, payout_id FROM firm_commission_invoice_claims`).all();
+    expect(claims.results).toHaveLength(1);
+    const leftover = await dupes.prepare(`SELECT payout_id FROM firm_commission_payout_invoices WHERE invoice_id = 'dup-1'`).all();
+    expect(leftover.results).toHaveLength(2);
+
+    process.env.FIRMS_ENABLED = "true";
+    const claimsDb = sqliteD1();
+    await apply(claimsDb, ["migrations/0007_agent_firms.sql", "migrations/0008_admin_oversight.sql"]);
+    const firmStore = createD1FirmStore(claimsDb);
+    await firmStore.savePayout({
+      id: "pay-1",
+      firmId: "f1",
+      amountCents: 100,
+      paidDate: "2026-03-01",
+      reference: null,
+      note: null,
+      invoiceIds: ["inv-claim"],
+      createdBy: "admin",
+      createdAt: "2026-03-01T00:00:00.000Z",
+    });
+    await expect(
+      firmStore.savePayout({
+        id: "pay-2",
+        firmId: "f1",
+        amountCents: 100,
+        paidDate: "2026-03-02",
+        reference: null,
+        note: null,
+        invoiceIds: ["inv-claim"],
+        createdBy: "admin",
+        createdAt: "2026-03-02T00:00:00.000Z",
+      }),
+    ).rejects.toThrow(/already covered/);
+    expect(await firmStore.getPayout("pay-2")).toBeNull();
+    const claim = await claimsDb
+      .prepare(`SELECT payout_id FROM firm_commission_invoice_claims WHERE invoice_id = 'inv-claim'`)
+      .first<{ payout_id: string }>();
+    expect(claim?.payout_id).toBe("pay-1");
   });
 });

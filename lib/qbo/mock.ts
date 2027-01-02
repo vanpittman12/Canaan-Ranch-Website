@@ -428,6 +428,41 @@ export function recordMockCredit(
     TxnDate: txnDate,
     Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
   };
+  // Real QuickBooks usually applies the credit through a $0 payment whose lines
+  // link both the invoice and the credit memo. Check this in a sandbox later.
+  const payment: MockPayment = {
+    Id: String(state.nextId++),
+    TotalAmt: 0,
+    TxnDate: txnDate,
+    Line: [
+      { Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] },
+      { Amount: amount, LinkedTxn: [{ TxnId: credit.Id, TxnType: "CreditMemo" }] },
+    ],
+  };
+  state.creditMemos.push(credit);
+  state.payments.push(payment);
+  invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: payment.Id, TxnType: "Payment" }];
+  invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
+  invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
+  return credit;
+}
+
+export function recordMockDirectCredit(
+  invoiceId: string,
+  amount: number,
+  txnDate: string,
+  state: QboMockState = shared,
+) {
+  const invoice = state.invoices.find((row) => row.Id === invoiceId);
+  if (!invoice) {
+    throw new Error("Mock invoice not found.");
+  }
+  const credit: MockCreditMemo = {
+    Id: String(state.nextId++),
+    TotalAmt: amount,
+    TxnDate: txnDate,
+    Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
+  };
   state.creditMemos.push(credit);
   invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: credit.Id, TxnType: "CreditMemo" }];
   invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);

@@ -260,7 +260,7 @@ describe("firm commission calculation", () => {
     await admin.saveSnapshot(snapshotStub({ deliveryId: "del-b", engagementId: b.engagement.id, qboInvoiceId: "32", status: "partial", balance: 1000, amountPaid: 5000 }));
 
     const viewA = await loadFirmEngagementView(a.user.email, a.engagement.id);
-    expect(viewA.payments?.invoices[0]?.paymentStatus).toBe("paid");
+    expect(viewA.payments?.invoices[0]?.paymentStatus).toBe("Paid");
     const { AGENT_COOKIE, consumeLoginToken, requestAgentSignInLink } = await import("./agent/service");
     const link = await requestAgentSignInLink(a.user.email, undefined, { send: false });
     const session = await consumeLoginToken(link.token!);
@@ -372,6 +372,54 @@ describe("firm commission calculation", () => {
     expect(rows[0]?.state).toBe("owed");
   });
 
+  it("cancels a full payment-linked credit and owes commission after cash plus credit", async () => {
+    const unpaid = deliveryStub({ id: "d1", engagementId: "e1" });
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: unpaid,
+        snapshot: snapshotStub({
+          deliveryId: "d1",
+          engagementId: "e1",
+          balance: 0,
+          amountPaid: 0,
+          creditedAmt: 6000,
+        }),
+        paidOut: false,
+      }),
+    ).toBe("cancelled");
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: unpaid,
+        snapshot: snapshotStub({
+          deliveryId: "d1",
+          engagementId: "e1",
+          status: "unpaid",
+          balance: 3000,
+          amountPaid: 0,
+          creditedAmt: 3000,
+        }),
+        paidOut: false,
+      }),
+    ).toBe("pending");
+    expect(
+      classifyCommission({
+        ratePercent: 10,
+        delivery: unpaid,
+        snapshot: snapshotStub({
+          deliveryId: "d1",
+          engagementId: "e1",
+          status: "paid",
+          balance: 0,
+          amountPaid: 3000,
+          creditedAmt: 3000,
+        }),
+        paidOut: false,
+      }),
+    ).toBe("owed");
+  });
+
   it("rejects a second payout and another firm's invoice", async () => {
     const a = await seedFirmDeal("Alpha Firm", "alpha-pay@firm.example");
     const b = await seedFirmDeal("Beta Firm", "beta-pay@firm.example");
@@ -395,6 +443,27 @@ describe("firm commission calculation", () => {
         invoiceIds: "61",
       }),
     ).rejects.toThrow(/already covered/);
+    const byDoc = await recordCommissionPayout({
+      firmId: b.firm.id,
+      amount: "420",
+      paidDate: "2026-03-03",
+      invoiceIds: "9001",
+    });
+    expect(byDoc.invoiceIds).toEqual(["62"]);
+    await store.insertDelivery(
+      deliveryStub({ id: "del-a2", engagementId: a.engagement.id, invoiceId: "63", invoiceDocNumber: "9001" }),
+    );
+    await store.insertDelivery(
+      deliveryStub({ id: "del-a3", engagementId: a.engagement.id, invoiceId: "64", invoiceDocNumber: "9001" }),
+    );
+    await expect(
+      recordCommissionPayout({
+        firmId: a.firm.id,
+        amount: "420",
+        paidDate: "2026-03-03",
+        invoiceIds: "9001",
+      }),
+    ).rejects.toThrow(/more than one invoice/);
     await expect(
       recordCommissionPayout({
         firmId: a.firm.id,
@@ -404,6 +473,6 @@ describe("firm commission calculation", () => {
       }),
     ).rejects.toThrow(/currently assigned/);
     const rows = await loadCommissionRows({ firmId: b.firm.id });
-    expect(rows[0]?.state).not.toBe("paid");
+    expect(rows.find((row) => row.invoiceId === "62")?.state).toBe("paid");
   });
 });

@@ -93,74 +93,133 @@ export function classifyPaymentStatus(input: {
   if (overdue) {
     return "overdue";
   }
-  if (paid > 0 || (balance < total && balance > 0)) {
+  // A lower balance from credits alone is not a partial payment.
+  if (paid > 0) {
     return "partial";
   }
   return "unpaid";
+}
+
+function lineLinksInvoice(
+  line: { LinkedTxn?: Array<{ TxnId: string; TxnType: string }> },
+  invoiceId: string,
+) {
+  return (line.LinkedTxn ?? []).some((txn) => txn.TxnType === "Invoice" && txn.TxnId === invoiceId);
+}
+
+function lineCreditIds(line: { LinkedTxn?: Array<{ TxnId: string; TxnType: string }> }) {
+  return (line.LinkedTxn ?? []).filter((txn) => txn.TxnType === "CreditMemo").map((txn) => txn.TxnId);
+}
+
+/**
+ * QuickBooks usually applies a credit memo through a Payment whose lines link
+ * both the invoice and the credit memo, often with Payment.TotalAmt of 0.
+ * Credit is allocated first, up to the credit-memo line amounts. Only the rest
+ * is real money paid. Check this against a QuickBooks sandbox once Intuit keys exist.
+ */
+export function settleInvoiceLinks(
+  invoice: QboInvoice,
+  payments: QboPayment[],
+  credits: QboCreditMemo[],
+): { payments: PaymentLine[]; amountPaid: number; creditedAmt: number } {
+  const linkedPaymentIds = new Set(
+    (invoice.LinkedTxn ?? []).filter((row) => row.TxnType === "Payment").map((row) => row.TxnId),
+  );
+  const lines: PaymentLine[] = [];
+  let amountPaid = 0;
+  let creditedAmt = 0;
+  const creditsSeen = new Set<string>();
+
+  for (const payment of payments) {
+    const linked =
+      linkedPaymentIds.has(payment.Id) ||
+      (payment.Line ?? []).some((line) => lineLinksInvoice(line, invoice.Id));
+    if (!linked) {
+      continue;
+    }
+    const invoiceApplied = (payment.Line ?? [])
+      .filter((line) => lineLinksInvoice(line, invoice.Id))
+      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+    const creditLines = (payment.Line ?? []).filter((line) => lineCreditIds(line).length > 0);
+    const creditOnPayment = creditLines.reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+    for (const line of creditLines) {
+      for (const id of lineCreditIds(line)) {
+        creditsSeen.add(id);
+      }
+    }
+    const credited = Math.min(invoiceApplied, creditOnPayment);
+    const paid = money(invoiceApplied - credited);
+    creditedAmt += credited;
+    amountPaid += paid;
+    if (paid > 0 && payment.TxnDate) {
+      lines.push({ amount: paid, date: payment.TxnDate });
+    }
+  }
+
+  const linkedCreditIds = new Set(
+    (invoice.LinkedTxn ?? []).filter((row) => row.TxnType === "CreditMemo").map((row) => row.TxnId),
+  );
+  for (const credit of credits) {
+    if (creditsSeen.has(credit.Id)) {
+      continue;
+    }
+    const linked =
+      linkedCreditIds.has(credit.Id) ||
+      (credit.Line ?? []).some((line) => lineLinksInvoice(line, invoice.Id));
+    if (!linked) {
+      continue;
+    }
+    creditedAmt += (credit.Line ?? [])
+      .filter((line) => lineLinksInvoice(line, invoice.Id))
+      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
+  }
+
+  return {
+    payments: lines.sort((a, b) => a.date.localeCompare(b.date)),
+    amountPaid: money(amountPaid),
+    creditedAmt: money(creditedAmt),
+  };
+}
+
+export function paymentStatusLabel(
+  snapshot: Pick<PaymentSnapshot, "status" | "amountPaid" | "creditedAmt" | "balance" | "totalAmt" | "dueDate">,
+  today?: string,
+) {
+  if (snapshot.status === "voided") {
+    return "Voided";
+  }
+  const credited = snapshot.creditedAmt ?? 0;
+  const paid = snapshot.amountPaid ?? 0;
+  const total = snapshot.totalAmt ?? 0;
+  const balance = snapshot.balance ?? total;
+  const fullyCredited = credited > 0 && paid <= 0 && (credited + 0.001 >= total || (balance <= 0 && total > 0));
+  let label: string;
+  if (fullyCredited) {
+    label = "Credited";
+  } else if (balance <= 0 && total > 0) {
+    label = "Paid";
+  } else if ((today ?? businessDateOnly(new Date().toISOString())) > (snapshot.dueDate ?? "9999-12-31") && balance > 0) {
+    label = "Overdue";
+  } else if (paid > 0) {
+    label = "Partly paid";
+  } else {
+    label = "Unpaid";
+  }
+  if (credited > 0 && !fullyCredited) {
+    label += ` · ${formatUsdAmount(credited)} credited`;
+  }
+  return label;
 }
 
 export function paymentLinesFromInvoice(
   invoice: QboInvoice,
   payments: QboPayment[],
 ): PaymentLine[] {
-  const linkedIds = new Set(
-    (invoice.LinkedTxn ?? [])
-      .filter((row) => row.TxnType === "Payment")
-      .map((row) => row.TxnId),
-  );
-  const lines: PaymentLine[] = [];
-  for (const payment of payments) {
-    const linked =
-      linkedIds.has(payment.Id) ||
-      (payment.Line ?? []).some((line) =>
-        (line.LinkedTxn ?? []).some(
-          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
-        ),
-      );
-    if (!linked) {
-      continue;
-    }
-    const amount = (payment.Line ?? [])
-      .filter((line) =>
-        (line.LinkedTxn ?? []).some(
-          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
-        ),
-      )
-      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
-    if (amount > 0 && payment.TxnDate) {
-      lines.push({ amount, date: payment.TxnDate });
-    }
-  }
-  return lines.sort((a, b) => a.date.localeCompare(b.date));
+  return settleInvoiceLinks(invoice, payments, []).payments;
 }
 
 export function creditLinesFromInvoice(invoice: QboInvoice, credits: QboCreditMemo[]): number {
-  const linkedIds = new Set(
-    (invoice.LinkedTxn ?? [])
-      .filter((row) => row.TxnType === "CreditMemo")
-      .map((row) => row.TxnId),
-  );
-  let credited = 0;
-  for (const credit of credits) {
-    const linked =
-      linkedIds.has(credit.Id) ||
-      (credit.Line ?? []).some((line) =>
-        (line.LinkedTxn ?? []).some(
-          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
-        ),
-      );
-    if (!linked) {
-      continue;
-    }
-    credited += (credit.Line ?? [])
-      .filter((line) =>
-        (line.LinkedTxn ?? []).some(
-          (txn) => txn.TxnType === "Invoice" && txn.TxnId === invoice.Id,
-        ),
-      )
-      .reduce((sum, line) => sum + Number(line.Amount ?? 0), 0);
-  }
-  return money(credited);
+  return settleInvoiceLinks(invoice, [], credits).creditedAmt;
 }
 
 export function snapshotFromInvoice(input: {
@@ -179,9 +238,10 @@ export function snapshotFromInvoice(input: {
   const totalTax = input.invoice.TxnTaxDetail?.TotalTax ?? null;
   const pretax = pretaxFromInvoice(input.invoice);
   const balance = input.invoice.Balance ?? null;
-  const payments = paymentLinesFromInvoice(input.invoice, input.payments);
-  const amountPaid = money(payments.reduce((sum, row) => sum + row.amount, 0));
-  const creditedAmt = creditLinesFromInvoice(input.invoice, input.creditMemos ?? []);
+  const settled = settleInvoiceLinks(input.invoice, input.payments, input.creditMemos ?? []);
+  const payments = settled.payments;
+  const amountPaid = settled.amountPaid;
+  const creditedAmt = settled.creditedAmt;
   return {
     deliveryId: input.delivery.id,
     engagementId: input.delivery.engagementId,
@@ -310,13 +370,20 @@ export async function refreshPaymentSnapshots(options?: {
         payments = paymentQuery.QueryResponse?.Payment ?? [];
       }
       const creditIds = [
-        ...new Set(
-          invoices.flatMap((invoice) =>
+        ...new Set([
+          ...invoices.flatMap((invoice) =>
             (invoice.LinkedTxn ?? [])
               .filter((row) => row.TxnType === "CreditMemo")
               .map((row) => row.TxnId),
           ),
-        ),
+          ...payments.flatMap((payment) =>
+            (payment.Line ?? []).flatMap((line) =>
+              (line.LinkedTxn ?? [])
+                .filter((txn) => txn.TxnType === "CreditMemo")
+                .map((txn) => txn.TxnId),
+            ),
+          ),
+        ]),
       ];
       let creditMemos: QboCreditMemo[] = [];
       if (creditIds.length > 0) {

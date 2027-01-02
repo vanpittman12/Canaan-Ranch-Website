@@ -181,24 +181,30 @@ export default async function AdminFirmPage({ params }: { params: Promise<{ id: 
         <section className="surface-card mt-6">
           <h2 className="type-h2 text-forest">Record a paid commission</h2>
           <p className="mt-2 text-sm text-muted">
-            Enter a payout after you have paid it. Select the owed invoices this payout covers.
+            {adminOversightEnabled()
+              ? "Enter a payout after you have paid it. Select the owed invoices this payout covers."
+              : "Enter a payout after you have paid it. This page does not calculate what is owed."}
           </p>
           <FirmAdminForm action={recordAdminCommissionPayout.bind(null, firm.id)} className="mt-4 space-y-3">
             <input className="field-control" name="amount" placeholder="Amount paid" required />
             <input className="field-control" type="date" name="paidDate" required />
             <input className="field-control" name="reference" placeholder="Reference" />
-            {owed.length > 0 ? (
-              <fieldset className="space-y-2">
-                <legend className="type-label">Owed invoices</legend>
-                {owed.map((row) => (
-                  <label key={row.deliveryId} className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" name="invoiceIds" value={row.invoiceId} />
-                    {row.reference} · {row.docNumber ?? row.invoiceId}
-                  </label>
-                ))}
-              </fieldset>
+            {adminOversightEnabled() ? (
+              owed.length > 0 ? (
+                <fieldset className="space-y-2">
+                  <legend className="type-label">Owed invoices</legend>
+                  {owed.map((row) => (
+                    <label key={row.deliveryId} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" name="invoiceIds" value={row.invoiceId} />
+                      {row.reference} · {row.docNumber ?? row.invoiceId}
+                    </label>
+                  ))}
+                </fieldset>
+              ) : (
+                <p className="text-sm text-muted">No owed invoices for this firm.</p>
+              )
             ) : (
-              <p className="text-sm text-muted">No owed invoices for this firm.</p>
+              <input className="field-control" name="invoiceIds" placeholder="Invoice ids, separated by commas" required />
             )}
             <input className="field-control" name="note" placeholder="Note" />
             <button className="btn-secondary" type="submit">
