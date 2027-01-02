@@ -2,7 +2,9 @@ export type AdminSettingKey =
   | "total_capacity"
   | "default_adult_rate"
   | "default_juvenile_rate"
-  | "notification_emails";
+  | "notification_emails"
+  | "endowment_rate"
+  | "endowment_overdue_days";
 
 export type AdminSettingRow = {
   key: AdminSettingKey;

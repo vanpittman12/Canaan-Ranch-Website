@@ -5,7 +5,7 @@ import { AdminSettingsForms } from "@/components/admin-settings-forms";
 import { SiteHeader } from "@/components/site-header";
 import { formatEastern } from "@/lib/agent/dates";
 import { listSettingsHistory, loadAdminSettings } from "@/lib/admin/settings";
-import { adminOversightEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +14,8 @@ const LABELS: Record<string, string> = {
   default_adult_rate: "Default adult rate",
   default_juvenile_rate: "Default juvenile rate",
   notification_emails: "Notification emails",
+  endowment_rate: "Habitat endowment rate",
+  endowment_overdue_days: "Endowment unpaid alert days",
 };
 
 export default async function AdminSettingsPage() {
@@ -23,6 +25,9 @@ export default async function AdminSettingsPage() {
   }
   const settings = await loadAdminSettings();
   const history = await listSettingsHistory();
+  const endowment = recipientRecordsEnabled()
+    ? await (await import("@/lib/recipient/store")).getRecipientStore().then((store) => store.getSettings())
+    : null;
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-paper">
@@ -34,7 +39,17 @@ export default async function AdminSettingsPage() {
           Capacity, default rates, and who gets the new-engagement email. Every change is recorded.
         </p>
         <AdminNav current="/admin/settings" />
-        <AdminSettingsForms settings={settings} />
+        <AdminSettingsForms
+          settings={settings}
+          endowment={
+            endowment
+              ? {
+                  rate: (endowment.endowmentRateCents / 100).toFixed(2),
+                  overdueDays: endowment.overdueDays,
+                }
+              : null
+          }
+        />
 
         <section className="surface-card mt-8">
           <h2 className="type-h2 text-forest">Settings history</h2>

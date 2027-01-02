@@ -1,4 +1,4 @@
-import { recipientRecordsEnabled } from "../feature-flags";
+import { adminOversightEnabled, recipientRecordsEnabled } from "../feature-flags";
 import { isRealCalendarDate } from "../agent/dates";
 import { engagementExpiration } from "../agent/dates";
 import { requireFirmPermit } from "../agent/firms";
@@ -135,6 +135,30 @@ export async function saveRecipientSettings(input: {
       createdAt: now,
       createdBy: input.actor,
     });
+  }
+  if (adminOversightEnabled()) {
+    const { getAdminSettingsStore } = await import("../admin/settings-store");
+    const audit = await getAdminSettingsStore();
+    if (cents !== current.endowmentRateCents) {
+      await audit.addSettingsAudit({
+        id: crypto.randomUUID(),
+        settingKey: "endowment_rate",
+        oldValue: (current.endowmentRateCents / 100).toFixed(2),
+        newValue: (cents / 100).toFixed(2),
+        actor: input.actor,
+        at: now,
+      });
+    }
+    if (days !== current.overdueDays) {
+      await audit.addSettingsAudit({
+        id: crypto.randomUUID(),
+        settingKey: "endowment_overdue_days",
+        oldValue: String(current.overdueDays),
+        newValue: String(days),
+        actor: input.actor,
+        at: now,
+      });
+    }
   }
   return db.getSettings();
 }

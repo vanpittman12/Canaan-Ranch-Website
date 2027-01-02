@@ -14,7 +14,7 @@ import {
   saveNotificationEmailSetting,
 } from "@/lib/admin/settings";
 import { revokeAdminSession, revokeOtherAdminSessions } from "@/lib/admin/sessions";
-import { adminOversightEnabled } from "@/lib/feature-flags";
+import { adminOversightEnabled, recipientRecordsEnabled } from "@/lib/feature-flags";
 import { getAgentStore } from "@/lib/agent/store";
 import { qboSetupEnabled } from "@/lib/feature-flags";
 
@@ -61,6 +61,33 @@ export async function saveDefaultRatesAction(
   }
   revalidatePath("/admin/settings");
   return { message: "Default rates saved. Existing engagements keep the rates they already have." };
+}
+
+export async function saveEndowmentSettingsAction(
+  _prev: SettingsActionState,
+  formData: FormData,
+): Promise<SettingsActionState> {
+  await requireAdmin();
+  requireOversight();
+  if (!recipientRecordsEnabled()) {
+    notFound();
+  }
+  try {
+    const { saveRecipientSettings } = await import("@/lib/recipient/service");
+    await saveRecipientSettings({
+      rate: String(formData.get("rate") ?? ""),
+      overdueDays: String(formData.get("overdueDays") ?? ""),
+      actor: "Van",
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to save the endowment rate." };
+  }
+  revalidatePath("/admin/settings");
+  revalidatePath("/admin/recipient/endowment");
+  return {
+    message:
+      "Endowment rate saved. Tortoises already received keep the rate that was in effect when they arrived.",
+  };
 }
 
 export async function saveNotificationEmailsAction(

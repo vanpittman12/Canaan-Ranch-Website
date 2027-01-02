@@ -917,6 +917,7 @@ describe("admin settings and changes", () => {
       "migrations/0006_fwc_match.sql",
       "migrations/0007_agent_firms.sql",
       "migrations/0008_admin_oversight.sql",
+      "migrations/0009_recipient_records.sql",
       "migrations/0010_admin_settings.sql",
     ]);
     await apply(pr83, ["migrations/0010_admin_settings.sql"]);
