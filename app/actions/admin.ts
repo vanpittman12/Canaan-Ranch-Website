@@ -50,17 +50,65 @@ export type AdminActionState = {
 
 async function mergeDocuSignSend(
   engagementId: string,
-  sent: Pick<Engagement, "docusign" | "status" | "acceptedAt">,
+  sent: Pick<Engagement, "docusign" | "status" | "acceptedAt" | "intake">,
 ) {
-  return updateEngagement(engagementId, (current) => ({
-    ...current,
-    status:
-      current.status === "pending_review" && sent.status === "accepted"
-        ? "accepted"
-        : current.status,
-    acceptedAt: current.acceptedAt ?? sent.acceptedAt,
-    docusign: sent.docusign,
-  }));
+  const { engagementRates } = await import("@/lib/agent/rates");
+  const documentRates = engagementRates(sent as Engagement);
+  try {
+    return await updateEngagement(
+      engagementId,
+      (current) => {
+        const currentRates = engagementRates(current);
+        const mismatch =
+          currentRates.adultRate !== documentRates.adultRate ||
+          currentRates.juvenileRate !== documentRates.juvenileRate;
+        return {
+          ...current,
+          status:
+            current.status === "pending_review" && sent.status === "accepted"
+              ? "accepted"
+              : current.status,
+          acceptedAt: current.acceptedAt ?? sent.acceptedAt,
+          docusign: {
+            ...sent.docusign,
+            envelopeId: sent.docusign.envelopeId ?? current.docusign.envelopeId,
+          },
+          docusignSendStartedAt: sent.docusign.envelopeId ? null : current.docusignSendStartedAt,
+          adminSendFlag: mismatch
+            ? `The DocuSign document used adult ${documentRates.adultRate} and juvenile ${documentRates.juvenileRate}, but this deal now shows adult ${currentRates.adultRate} and juvenile ${currentRates.juvenileRate}.`
+            : current.adminSendFlag ?? null,
+        };
+      },
+      20,
+    );
+  } catch (error) {
+    console.error("[docusign] could not store the sent envelope", {
+      engagementId,
+      envelopeId: sent.docusign.envelopeId,
+      error,
+    });
+    try {
+      return await updateEngagement(engagementId, (current) => ({
+        ...current,
+        docusign: {
+          ...current.docusign,
+          envelopeId: sent.docusign.envelopeId ?? current.docusign.envelopeId,
+          status: sent.docusign.envelopeId ? sent.docusign.status : current.docusign.status,
+          sentAt: sent.docusign.sentAt ?? current.docusign.sentAt,
+        },
+        docusignSendStartedAt: null,
+        adminSendFlag:
+          "DocuSign sent an envelope, but saving it needed another try. Check the envelope id on this deal.",
+      }), 20);
+    } catch (retryError) {
+      console.error("[docusign] envelope id was not saved", {
+        engagementId,
+        envelopeId: sent.docusign.envelopeId,
+        error: retryError,
+      });
+      throw retryError;
+    }
+  }
 }
 
 export async function requireAdmin() {
@@ -129,12 +177,10 @@ export async function logoutAdmin() {
   const token = jar.get(ADMIN_COOKIE)?.value;
   // Only a valid session may revoke (prevents anonymous logout-spam).
   const { adminOversightEnabled } = await import("@/lib/feature-flags");
-  const { adminSessionIdFromToken, isSignedAdminCookie } = await import("@/lib/auth");
-  if (adminOversightEnabled() && token && (await isSignedAdminCookie(token)) && !adminSessionIdFromToken(token)) {
-    await bumpAdminSessionVersion();
-  } else if (await verifyAdminSession(token)) {
+  if (await verifyAdminSession(token)) {
     if (adminOversightEnabled()) {
       const { revokeAdminSessionByToken } = await import("@/lib/admin/sessions");
+      const { adminSessionIdFromToken } = await import("@/lib/auth");
       await revokeAdminSessionByToken(adminSessionIdFromToken(token));
     } else {
       await bumpAdminSessionVersion();
@@ -410,22 +456,33 @@ export async function overridePerGtRate(
   }
   const rate = Number(formData.get("perGtRate"));
   const juvenileRaw = formData.get("juvenileRate");
-  const { parseTortoiseRate } = await import("@/lib/admin/rate-limits");
   let adultRate: number;
-  try {
-    adultRate = parseTortoiseRate(Math.round(rate), "adult rate");
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : "Enter a valid per-GT rate." };
+  if (adminOversightEnabled()) {
+    const { parseTortoiseRate } = await import("@/lib/admin/rate-limits");
+    try {
+      adultRate = parseTortoiseRate(Math.round(rate), "adult rate");
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Enter a valid per-GT rate." };
+    }
+  } else if (!Number.isFinite(rate) || rate < 1) {
+    return { error: "Enter a valid per-GT rate." };
+  } else {
+    adultRate = Math.round(rate);
   }
   const juvenileRate =
     juvenileRaw == null || String(juvenileRaw).trim() === ""
       ? engagement.intake.juvenileRate
       : Number(juvenileRaw);
   if (juvenileRaw != null && String(juvenileRaw).trim() !== "") {
-    try {
-      parseTortoiseRate(Math.round(Number(juvenileRate)), "juvenile rate");
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : "Enter a valid juvenile rate." };
+    if (adminOversightEnabled()) {
+      const { parseTortoiseRate } = await import("@/lib/admin/rate-limits");
+      try {
+        parseTortoiseRate(Math.round(Number(juvenileRate)), "juvenile rate");
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : "Enter a valid juvenile rate." };
+      }
+    } else if (!Number.isFinite(Number(juvenileRate)) || Number(juvenileRate) < 1) {
+      return { error: "Enter a valid juvenile rate." };
     }
   }
 

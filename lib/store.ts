@@ -1,5 +1,6 @@
 import "server-only";
 
+import { engagementRevision } from "./storage/record";
 import { getStore } from "./storage/resolve";
 import type { Engagement, IntakeFields } from "./types";
 
@@ -35,9 +36,10 @@ export async function saveEngagement(next: Engagement) {
 export async function updateEngagement(
   id: string,
   mutator: (current: Engagement) => Engagement | Promise<Engagement>,
+  attempts = 6,
 ) {
   const store = await getStore();
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     const current = await store.getEngagement(id);
     if (!current) {
       throw new Error("Engagement not found.");
@@ -45,7 +47,7 @@ export async function updateEngagement(
     const next = await mutator(current);
     const saved = await store.saveEngagementIfUnchanged(
       { ...next, id: current.id },
-      current.updatedAt,
+      engagementRevision(current),
     );
     if (saved) {
       return saved;

@@ -66,6 +66,9 @@ export function normalizeEngagement(raw: StoredEngagement): Engagement {
     },
     reservationLetter: normalizeReservationLetter(raw.reservationLetter),
     archivedAt: raw.archivedAt ?? null,
+    revision: Number.isInteger(raw.revision) ? Number(raw.revision) : 0,
+    docusignSendStartedAt: raw.docusignSendStartedAt ?? null,
+    adminSendFlag: raw.adminSendFlag ?? null,
   };
 }
 

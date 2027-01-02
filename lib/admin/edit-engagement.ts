@@ -4,7 +4,7 @@ import { getEngagement, updateEngagement } from "../store";
 import { parseTortoiseRate } from "./rate-limits";
 import type { IntakeFields } from "../types";
 import { recordAdminEvent } from "./events";
-import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
+import { termsAreLocked, termsLockMessage } from "./lock";
 import { persistRateSnapshot } from "./rate-snapshots";
 import { adminOversightEnabled } from "../feature-flags";
 import { brand } from "../brand";
@@ -54,7 +54,7 @@ export async function editEngagementDetails(
     throw new Error("Engagement not found.");
   }
   if (termsAreLocked(engagement)) {
-    throw new Error(AMENDMENT_NEEDED);
+    throw new Error(termsLockMessage(engagement));
   }
   if (!Number.isInteger(input.tortoiseCount) || input.tortoiseCount < 1) {
     throw new Error("Reserved count must be a whole number of 1 or more.");
@@ -108,7 +108,7 @@ export async function editEngagementDetails(
 
   const saved = await updateEngagement(engagementId, (current) => {
     if (termsAreLocked(current)) {
-      throw new Error(AMENDMENT_NEEDED);
+      throw new Error(termsLockMessage(engagement));
     }
     return {
       ...current,

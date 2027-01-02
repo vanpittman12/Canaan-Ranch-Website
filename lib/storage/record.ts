@@ -43,9 +43,21 @@ export function createEmptyEngagement(intake: IntakeFields): Engagement {
     acceptedAt: null,
     executedAt: null,
     archivedAt: null,
+    revision: 1,
+    docusignSendStartedAt: null,
+    adminSendFlag: null,
   };
 }
 
-export function stampUpdated(engagement: Engagement): Engagement {
-  return { ...engagement, updatedAt: new Date().toISOString() };
+export function engagementRevision(engagement: Pick<Engagement, "revision"> | null | undefined) {
+  return Number.isInteger(engagement?.revision) ? Number(engagement?.revision) : 0;
+}
+
+export function stampUpdated(engagement: Engagement, previousRevision?: number): Engagement {
+  const base = previousRevision ?? engagementRevision(engagement);
+  return {
+    ...engagement,
+    revision: base + 1,
+    updatedAt: new Date().toISOString(),
+  };
 }

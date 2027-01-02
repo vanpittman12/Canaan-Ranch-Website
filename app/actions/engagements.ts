@@ -160,12 +160,27 @@ export async function submitEngagement(
     if (shouldSendDocuSignOnSubmit(next)) {
       try {
         next = await sendDocuSignForEngagement(next);
-        next = await updateEngagement(engagementId, (current) => ({
-          ...current,
-          docusign: next.docusign,
-          status: current.status === "pending_review" && next.status === "accepted" ? "accepted" : current.status,
-          acceptedAt: current.acceptedAt ?? next.acceptedAt,
-        }));
+        const { engagementRates } = await import("@/lib/agent/rates");
+        const documentRates = engagementRates(next);
+        next = await updateEngagement(engagementId, (current) => {
+          const currentRates = engagementRates(current);
+          const mismatch =
+            currentRates.adultRate !== documentRates.adultRate ||
+            currentRates.juvenileRate !== documentRates.juvenileRate;
+          return {
+            ...current,
+            docusign: {
+              ...next.docusign,
+              envelopeId: next.docusign.envelopeId ?? current.docusign.envelopeId,
+            },
+            status: current.status === "pending_review" && next.status === "accepted" ? "accepted" : current.status,
+            acceptedAt: current.acceptedAt ?? next.acceptedAt,
+            docusignSendStartedAt: null,
+            adminSendFlag: mismatch
+              ? `The DocuSign document used adult ${documentRates.adultRate} and juvenile ${documentRates.juvenileRate}, but this deal now shows adult ${currentRates.adultRate} and juvenile ${currentRates.juvenileRate}.`
+              : current.adminSendFlag ?? null,
+          };
+        }, 20);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Unable to send DocuSign envelope.";
@@ -173,7 +188,8 @@ export async function submitEngagement(
         next = await updateEngagement(engagementId, (current) => ({
           ...current,
           docusign: failed.docusign,
-        }));
+          docusignSendStartedAt: null,
+        }), 20);
       }
     }
   } catch (error) {

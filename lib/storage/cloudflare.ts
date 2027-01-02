@@ -1,5 +1,5 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { createEmptyEngagement, stampUpdated } from "./record";
+import { createEmptyEngagement, engagementRevision, stampUpdated } from "./record";
 import { parseStoredEngagement } from "./normalize";
 import { uploadObjectKey } from "./names";
 import type { EngagementStore } from "./types";
@@ -111,7 +111,8 @@ export const cloudflareStore: EngagementStore = {
   async saveEngagement(next: Engagement) {
     const { db } = await bindings();
     await ensureSchema(db);
-    const updated = stampUpdated(next);
+    const current = await this.getEngagement(next.id);
+    const updated = stampUpdated(next, engagementRevision(current));
     const result = await db
       .prepare(
         `UPDATE engagements SET reference = ?, status = ?, updated_at = ?, payload = ? WHERE id = ?`,
@@ -130,13 +131,14 @@ export const cloudflareStore: EngagementStore = {
     return updated;
   },
 
-  async saveEngagementIfUnchanged(next: Engagement, expectedUpdatedAt: string) {
+  async saveEngagementIfUnchanged(next: Engagement, expectedRevision: number) {
     const { db } = await bindings();
     await ensureSchema(db);
-    const updated = stampUpdated(next);
+    const updated = stampUpdated(next, expectedRevision);
     const result = await db
       .prepare(
-        `UPDATE engagements SET reference = ?, status = ?, updated_at = ?, payload = ? WHERE id = ? AND updated_at = ?`,
+        `UPDATE engagements SET reference = ?, status = ?, updated_at = ?, payload = ?
+         WHERE id = ? AND COALESCE(json_extract(payload, '$.revision'), 0) = ?`,
       )
       .bind(
         updated.reference,
@@ -144,7 +146,7 @@ export const cloudflareStore: EngagementStore = {
         updated.updatedAt,
         JSON.stringify(updated),
         updated.id,
-        expectedUpdatedAt,
+        expectedRevision,
       )
       .run();
     if (!result.success) {

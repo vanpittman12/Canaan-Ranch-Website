@@ -132,6 +132,9 @@ export default async function AdminEngagementPage({
                 deliveries.
               </p>
             ) : null}
+            {engagement.adminSendFlag ? (
+              <p className="mt-2 text-sm text-terracotta">{engagement.adminSendFlag}</p>
+            ) : null}
             {lifecycle ? (
               <p className="mt-2 text-sm text-terracotta">
                 {lifecycle.kind === "cancelled" ? "Cancelled" : "Closed"} · {lifecycle.reason}

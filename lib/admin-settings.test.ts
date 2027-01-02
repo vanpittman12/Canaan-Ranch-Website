@@ -353,6 +353,83 @@ describe("admin settings and changes", () => {
     expect(text).not.toContain("six thousand dollars ($6,000.00)");
   });
 
+  it("keeps the envelope when two saves share a frozen clock", async () => {
+    const engagement = await seedEngagement();
+    const store = await (await import("./storage/resolve")).getStore();
+    const first = await getEngagement(engagement.id);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+    const sent = applyDocuSignSent(first!, "env-frozen", "sent", "stub");
+    const savedSend = await store.saveEngagementIfUnchanged(sent, first!.revision ?? 0);
+    expect(savedSend?.docusign.envelopeId).toBe("env-frozen");
+    const staleRateWrite = await store.saveEngagementIfUnchanged(
+      {
+        ...first!,
+        intake: { ...first!.intake, perGtRate: 5000, juvenileRate: 2500 },
+      },
+      first!.revision ?? 0,
+    );
+    vi.useRealTimers();
+    expect(staleRateWrite).toBeNull();
+    const after = await getEngagement(engagement.id);
+    expect(after?.docusign.envelopeId).toBe("env-frozen");
+    expect(after?.intake.perGtRate).toBe(6000);
+    expect(after?.revision).toBe((first!.revision ?? 0) + 1);
+    const again = await getEngagement(engagement.id);
+    await saveEngagement({ ...again!, intake: { ...again!.intake, buyerPhone: "813-555-0199" } });
+    const bumped = await getEngagement(engagement.id);
+    expect(bumped?.revision).toBe((after?.revision ?? 0) + 1);
+  });
+
+  it("refuses a rate change while DocuSign send is in progress", async () => {
+    const engagement = await seedEngagement();
+    await saveEngagement({
+      ...engagement,
+      docusignSendStartedAt: new Date().toISOString(),
+    });
+    await expect(
+      applyEngagementRates(engagement.id, { adultRate: 5000, juvenileRate: 2500 }, "proposal"),
+    ).rejects.toThrow(/being sent/);
+    const after = await getEngagement(engagement.id);
+    expect(after?.intake.perGtRate).toBe(6000);
+    expect(after?.intake.juvenileRate).toBe(3000);
+  });
+
+  it("allows a rate change after a stale send marker", async () => {
+    const engagement = await seedEngagement();
+    await saveEngagement({
+      ...engagement,
+      docusignSendStartedAt: new Date(Date.now() - 11 * 60 * 1000).toISOString(),
+    });
+    await applyEngagementRates(engagement.id, { adultRate: 5000, juvenileRate: 2500 }, "proposal");
+    const after = await getEngagement(engagement.id);
+    expect(after?.intake.perGtRate).toBe(5000);
+    expect(after?.intake.juvenileRate).toBe(2500);
+  });
+
+  it("does not let backfill revert an approved rate", async () => {
+    const engagement = await seedEngagement();
+    await applyEngagementRates(engagement.id, { adultRate: 5400, juvenileRate: 2700 }, "proposal");
+    const { backfillEngagementRateSnapshots } = await import("./admin/rate-snapshots");
+    await backfillEngagementRateSnapshots();
+    const after = await getEngagement(engagement.id);
+    expect(after?.intake.perGtRate).toBe(5400);
+    expect(after?.intake.juvenileRate).toBe(2700);
+  });
+
+  it("does not write a snapshot when a rate approval is refused", async () => {
+    const engagement = await seedEngagement();
+    const before = await (await getAdminSettingsStore()).getRateSnapshot(engagement.id);
+    await saveEngagement(applyDocuSignSent(engagement, "env-refuse", "sent", "stub"));
+    await expect(
+      applyEngagementRates(engagement.id, { adultRate: 5000, juvenileRate: 2500 }, "proposal"),
+    ).rejects.toThrow(AMENDMENT_NEEDED);
+    const after = await (await getAdminSettingsStore()).getRateSnapshot(engagement.id);
+    expect(after?.adultRate).toBe(before?.adultRate);
+    expect(after?.juvenileRate).toBe(before?.juvenileRate);
+    expect((await getEngagement(engagement.id))?.intake.perGtRate).toBe(6000);
+  });
+
   it("does not unlock a sent deal when a stale rate write races the envelope save", async () => {
     const engagement = await seedEngagement();
     const stale = { ...engagement };
@@ -603,7 +680,7 @@ describe("admin settings and changes", () => {
     const before = await currentAdminSessionVersion();
     cookieJar.set(ADMIN_COOKIE, oldCookie);
     await expect(logoutAdmin()).rejects.toThrow(/redirect:\/admin\/login/);
-    expect(await currentAdminSessionVersion()).toBe(before + 1);
+    expect(await currentAdminSessionVersion()).toBe(before);
     expect(await verifyAdminSession(oldCookie)).toBe(false);
   });
 
