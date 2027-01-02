@@ -367,6 +367,10 @@ export function createMemoryFirmStore(): FirmStore {
     },
     async savePayout(row) {
       await withMemoryLock(async () => {
+        const taken = new Set(memory.payouts.flatMap((item) => item.invoiceIds));
+        if (row.invoiceIds.some((invoiceId) => taken.has(invoiceId))) {
+          throw new Error("That invoice is already covered by a payout.");
+        }
         memory.payouts.push({ ...row, invoiceIds: [...row.invoiceIds] });
         await saveMemoryToDisk();
       });
@@ -385,6 +389,50 @@ export function createMemoryFirmStore(): FirmStore {
 
 function asBool(value: unknown) {
   return Number(value) === 1;
+}
+
+async function ensureInvoiceClaims(db: D1Binding) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS firm_commission_invoice_claims (
+        invoice_id TEXT PRIMARY KEY,
+        payout_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+    )
+    .run();
+  const links = await db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'firm_commission_payout_invoices'`)
+    .first();
+  if (!links) {
+    return;
+  }
+  const { results: duplicates } = await db
+    .prepare(
+      `SELECT invoice_id FROM firm_commission_payout_invoices GROUP BY invoice_id HAVING COUNT(*) > 1`,
+    )
+    .all();
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO firm_commission_invoice_claims (invoice_id, payout_id, created_at)
+       SELECT invoice_id, MIN(payout_id), '1970-01-01T00:00:00.000Z'
+       FROM firm_commission_payout_invoices
+       GROUP BY invoice_id`,
+    )
+    .run();
+  if (duplicates.length === 0) {
+    return;
+  }
+  const invoiceIds = duplicates.map((row) => String(row.invoice_id));
+  const { getAgentStore } = await import("./store");
+  const { notifyVanProblem } = await import("./notify");
+  const agents = await getAgentStore();
+  if (await agents.claimAlert("commission-duplicate-payouts", new Date().toISOString())) {
+    await notifyVanProblem(
+      "Commission payouts need attention",
+      `These invoices were already on more than one payout: ${invoiceIds.join(", ")}.`,
+    );
+  }
 }
 
 async function gtasForFirm(db: D1Binding, firmId: string) {
@@ -417,6 +465,7 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
       return;
     }
     await db.batch(AGENT_FIRMS_SCHEMA.map((sql) => db.prepare(sql)));
+    await ensureInvoiceClaims(db);
     d1SchemaReady.add(db);
   };
 
@@ -775,19 +824,31 @@ export function createD1FirmStore(db: D1Binding): FirmStore {
     },
     async savePayout(row) {
       await ensure();
-      await db
-        .prepare(
-          `INSERT INTO firm_commission_payouts
-            (id, firm_id, amount_cents, paid_date, reference, note, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(row.id, row.firmId, row.amountCents, row.paidDate, row.reference, row.note, row.createdBy, row.createdAt)
-        .run();
-      for (const invoiceId of row.invoiceIds) {
-        await db
-          .prepare(`INSERT INTO firm_commission_payout_invoices (payout_id, invoice_id) VALUES (?, ?)`)
-          .bind(row.id, invoiceId)
-          .run();
+      const statements = [
+        db
+          .prepare(
+            `INSERT INTO firm_commission_payouts
+              (id, firm_id, amount_cents, paid_date, reference, note, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(row.id, row.firmId, row.amountCents, row.paidDate, row.reference, row.note, row.createdBy, row.createdAt),
+        ...row.invoiceIds.map((invoiceId) =>
+          db
+            .prepare(`INSERT INTO firm_commission_payout_invoices (payout_id, invoice_id) VALUES (?, ?)`)
+            .bind(row.id, invoiceId),
+        ),
+        ...row.invoiceIds.map((invoiceId) =>
+          db
+            .prepare(
+              `INSERT INTO firm_commission_invoice_claims (invoice_id, payout_id, created_at) VALUES (?, ?, ?)`,
+            )
+            .bind(invoiceId, row.id, row.createdAt),
+        ),
+      ];
+      try {
+        await db.batch(statements);
+      } catch {
+        throw new Error("That invoice is already covered by a payout.");
       }
     },
     async listPayouts(firmId) {

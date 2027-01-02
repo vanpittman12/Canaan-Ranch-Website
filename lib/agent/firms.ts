@@ -15,6 +15,7 @@ import { isRealCalendarDate } from "./dates";
 import { getFirmStore, type FirmStore } from "./firm-store";
 import { engagementPricing } from "./rates";
 import { getAgentStore, type AgentStore } from "./store";
+import { adminOversightEnabled } from "../feature-flags";
 import { isPlausibleEmail, normalizeEmail } from "./tokens";
 import type {
   CommissionPayoutRecord,
@@ -527,6 +528,33 @@ export async function recordCommissionPayout(input: {
   if (!isRealCalendarDate(input.paidDate)) {
     throw new FirmError("Enter a valid paid date.");
   }
+  const requested = parseInvoiceIds(input.invoiceIds);
+  const agents = await getAgentStore();
+  const deliveries = await agents.listAllDeliveries();
+  const assignments = await store.listAssignments();
+  const assignmentByEngagement = new Map(assignments.map((row) => [row.engagementId, row.firmId]));
+  const firmDeliveries = deliveries.filter(
+    (row) => row.invoiceId && assignmentByEngagement.get(row.engagementId) === firm.id,
+  );
+  const invoiceIds: string[] = [];
+  for (const token of requested) {
+    const byId = firmDeliveries.filter((row) => row.invoiceId === token);
+    const byDoc = firmDeliveries.filter((row) => row.invoiceDocNumber === token);
+    const matches = byId.length > 0 ? byId : byDoc;
+    if (matches.length > 1) {
+      throw new FirmError("That invoice number matches more than one invoice for this firm.");
+    }
+    if (matches.length === 0) {
+      throw new FirmError("Each invoice must belong to an engagement currently assigned to this firm.");
+    }
+    invoiceIds.push(matches[0]!.invoiceId!);
+  }
+  const existing = new Set((await store.listPayouts()).flatMap((row) => row.invoiceIds));
+  for (const invoiceId of invoiceIds) {
+    if (existing.has(invoiceId)) {
+      throw new FirmError("That invoice is already covered by a payout.");
+    }
+  }
   const row: CommissionPayoutRecord = {
     id: crypto.randomUUID(),
     firmId: firm.id,
@@ -534,7 +562,7 @@ export async function recordCommissionPayout(input: {
     paidDate: input.paidDate,
     reference: input.reference?.trim() || null,
     note: input.note?.trim() || null,
-    invoiceIds: parseInvoiceIds(input.invoiceIds),
+    invoiceIds,
     createdBy: input.createdBy ?? "admin",
     createdAt: new Date().toISOString(),
   };
@@ -666,7 +694,50 @@ export async function loadFirmEngagementView(
       invoiceAmount: firmInvoiceAmount(delivery),
       invoiceState: firmInvoiceState(delivery),
     })),
+    payments: adminOversightEnabled()
+      ? await firmPaymentCommissionView(firm.id, engagement.id, deliveries)
+      : null,
   };
+}
+
+async function firmPaymentCommissionView(
+  firmId: string,
+  engagementId: string,
+  deliveries: DeliveryRecord[],
+) {
+  const { loadCommissionRows, commissionTotals } = await import("../admin/commission");
+  const { getAdminStore } = await import("../admin/store");
+  const { paymentStatusLabel } = await import("../admin/payments");
+  const rows = (await loadCommissionRows({ firmId })).filter((row) => row.engagementId === engagementId);
+  const snapshots = await (await getAdminStore()).listSnapshots();
+  const byDelivery = new Map(snapshots.map((row) => [row.deliveryId, row]));
+  return {
+    invoices: deliveries
+      .filter((delivery) => delivery.invoiceId)
+      .map((delivery) => {
+        const snapshot = byDelivery.get(delivery.id);
+        const commission = rows.find((row) => row.deliveryId === delivery.id);
+        return {
+          deliveryId: delivery.id,
+          invoiceId: delivery.invoiceId,
+          docNumber: delivery.invoiceDocNumber,
+          paymentStatus: snapshot ? paymentStatusLabel(snapshot) : null,
+          amountPaid: snapshot?.amountPaid ?? null,
+          commissionCents: commission?.commissionCents ?? null,
+          commissionState: commission?.state ?? null,
+        };
+      }),
+    totals: commissionTotals(rows),
+  };
+}
+
+export async function firmCommissionTotalsForUser(email: string) {
+  const { firm } = await requireFirmUser(email);
+  if (!adminOversightEnabled()) {
+    return null;
+  }
+  const { loadCommissionRows, commissionTotals } = await import("../admin/commission");
+  return commissionTotals(await loadCommissionRows({ firmId: firm.id }));
 }
 
 export async function listFirmEngagementViews(email: string, options?: { agentStore?: AgentStore; firmStore?: FirmStore }) {

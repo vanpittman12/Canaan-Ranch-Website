@@ -10,12 +10,28 @@ export type MockInvoice = {
   EmailStatus: string;
   TotalAmt: number;
   Balance: number;
+  DueDate?: string;
   TxnDate?: string;
+  LinkedTxn?: Array<{ TxnId: string; TxnType: string }>;
   TxnTaxDetail?: { TotalTax: number };
   CustomerRef: { value: string; name?: string };
   Line: unknown[];
   voided: boolean;
   MetaData: { CreateTime: string; LastUpdatedTime: string };
+};
+
+export type MockPayment = {
+  Id: string;
+  TotalAmt: number;
+  TxnDate: string;
+  Line: Array<{ Amount: number; LinkedTxn: Array<{ TxnId: string; TxnType: string }> }>;
+};
+
+export type MockCreditMemo = {
+  Id: string;
+  TotalAmt: number;
+  TxnDate: string;
+  Line: Array<{ Amount: number; LinkedTxn: Array<{ TxnId: string; TxnType: string }> }>;
 };
 
 export type MockCustomer = {
@@ -34,7 +50,11 @@ export type QboMockState = {
   customers: MockCustomer[];
   items: MockItem[];
   invoices: MockInvoice[];
+  payments: MockPayment[];
+  creditMemos: MockCreditMemo[];
   requests: Map<string, RequestRecord>;
+  failNextPaymentRead: boolean;
+  writes: string[];
   failNextCreate: boolean;
   timeoutAfterCreate: boolean;
   failNextQuery: boolean;
@@ -54,7 +74,11 @@ export function createQboMockState(): QboMockState {
       { Id: "2", Name: "Services", Type: "Service" },
     ],
     invoices: [],
+    payments: [],
+    creditMemos: [],
     requests: new Map(),
+    failNextPaymentRead: false,
+    writes: [],
     failNextCreate: false,
     timeoutAfterCreate: false,
     failNextQuery: false,
@@ -148,6 +172,7 @@ export async function handleQboMockRequest(
     if (body.SyncToken !== invoice.SyncToken) {
       return json(400, { Fault: { Error: [{ Message: "Stale Object", code: "5010" }] } });
     }
+    state.writes.push("void");
     invoice.voided = true;
     invoice.TotalAmt = 0;
     invoice.Balance = 0;
@@ -177,6 +202,7 @@ export async function handleQboMockRequest(
       sparse?: boolean;
     };
     const taxed = (amount: number) => Math.round(amount * (1 + state.salesTaxRate) * 100) / 100;
+    state.writes.push(body.Id ? "update" : "create");
     if (body.Id) {
       const invoice = state.invoices.find((row) => row.Id === body.Id);
       if (!invoice) {
@@ -217,6 +243,8 @@ export async function handleQboMockRequest(
       EmailStatus: body.EmailStatus || "NotSet",
       TotalAmt: total,
       Balance: total,
+      DueDate: body.TxnDate,
+      LinkedTxn: [],
       CustomerRef: body.CustomerRef,
       Line: body.Line ?? [],
       voided: false,
@@ -232,6 +260,10 @@ export async function handleQboMockRequest(
       throw new Error("network timeout after create");
     }
     return json(200, payload);
+  }
+
+  if (method === "POST" && (url.pathname.endsWith("/payment") || url.pathname.endsWith("/invoice"))) {
+    state.writes.push("unexpected-write");
   }
 
   if (method === "POST" && url.pathname.endsWith("/customer")) {
@@ -282,8 +314,23 @@ function handleQuery(query: string, state: QboMockState) {
   if (/FROM Item/i.test(q)) {
     return json(200, { QueryResponse: { Item: state.items } });
   }
+  if (/FROM CreditMemo/i.test(q)) {
+    const ids = [...q.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    const rows = ids.length > 0 ? state.creditMemos.filter((row) => ids.includes(row.Id)) : state.creditMemos;
+    return json(200, { QueryResponse: { CreditMemo: rows } });
+  }
+  if (/FROM Payment/i.test(q)) {
+    if (state.failNextPaymentRead) {
+      state.failNextPaymentRead = false;
+      return json(503, { Fault: { Error: [{ Message: "QuickBooks unavailable" }] } });
+    }
+    const ids = [...q.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    const rows = ids.length > 0 ? state.payments.filter((row) => ids.includes(row.Id)) : state.payments;
+    return json(200, { QueryResponse: { Payment: rows } });
+  }
   if (/FROM Invoice/i.test(q)) {
     const doc = q.match(/DocNumber = '([^']*)'/i)?.[1];
+    const idIn = /Id IN \(/i.test(q) ? [...q.matchAll(/'([^']+)'/g)].map((match) => match[1]) : null;
     const createdAfter = q.match(/MetaData\.CreateTime >= '([^']*)'/i)?.[1];
     if (createdAfter && Number.isNaN(Date.parse(createdAfter))) {
       return json(400, {
@@ -292,9 +339,11 @@ function handleQuery(query: string, state: QboMockState) {
     }
     let rows = doc
       ? state.invoices.filter((row) => row.DocNumber === doc)
-      : createdAfter
-        ? state.invoices.filter((row) => Date.parse(row.MetaData.CreateTime) >= Date.parse(createdAfter))
-        : state.invoices;
+      : idIn
+        ? state.invoices.filter((row) => idIn.includes(row.Id))
+        : createdAfter
+          ? state.invoices.filter((row) => Date.parse(row.MetaData.CreateTime) >= Date.parse(createdAfter))
+          : state.invoices;
     const start = Number(q.match(/STARTPOSITION (\d+)/i)?.[1] ?? 1);
     const max = Number(q.match(/MAXRESULTS (\d+)/i)?.[1] ?? 100);
     const page = rows.slice(Math.max(start - 1, 0), Math.max(start - 1, 0) + max);
@@ -338,6 +387,87 @@ async function handleOAuth(url: URL, init: RequestInit | undefined, state: QboMo
     });
   }
   return json(400, { error: "unsupported_grant_type" });
+}
+
+export function recordMockPayment(
+  invoiceId: string,
+  amount: number,
+  txnDate: string,
+  state: QboMockState = shared,
+) {
+  const invoice = state.invoices.find((row) => row.Id === invoiceId);
+  if (!invoice) {
+    throw new Error("Mock invoice not found.");
+  }
+  const payment: MockPayment = {
+    Id: String(state.nextId++),
+    TotalAmt: amount,
+    TxnDate: txnDate,
+    Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
+  };
+  state.payments.push(payment);
+  invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: payment.Id, TxnType: "Payment" }];
+  invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
+  invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
+  return payment;
+}
+
+export function recordMockCredit(
+  invoiceId: string,
+  amount: number,
+  txnDate: string,
+  state: QboMockState = shared,
+) {
+  const invoice = state.invoices.find((row) => row.Id === invoiceId);
+  if (!invoice) {
+    throw new Error("Mock invoice not found.");
+  }
+  const credit: MockCreditMemo = {
+    Id: String(state.nextId++),
+    TotalAmt: amount,
+    TxnDate: txnDate,
+    Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
+  };
+  // Real QuickBooks usually applies the credit through a $0 payment whose lines
+  // link both the invoice and the credit memo. Check this in a sandbox later.
+  const payment: MockPayment = {
+    Id: String(state.nextId++),
+    TotalAmt: 0,
+    TxnDate: txnDate,
+    Line: [
+      { Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] },
+      { Amount: amount, LinkedTxn: [{ TxnId: credit.Id, TxnType: "CreditMemo" }] },
+    ],
+  };
+  state.creditMemos.push(credit);
+  state.payments.push(payment);
+  invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: payment.Id, TxnType: "Payment" }];
+  invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
+  invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
+  return credit;
+}
+
+export function recordMockDirectCredit(
+  invoiceId: string,
+  amount: number,
+  txnDate: string,
+  state: QboMockState = shared,
+) {
+  const invoice = state.invoices.find((row) => row.Id === invoiceId);
+  if (!invoice) {
+    throw new Error("Mock invoice not found.");
+  }
+  const credit: MockCreditMemo = {
+    Id: String(state.nextId++),
+    TotalAmt: amount,
+    TxnDate: txnDate,
+    Line: [{ Amount: amount, LinkedTxn: [{ TxnId: invoice.Id, TxnType: "Invoice" }] }],
+  };
+  state.creditMemos.push(credit);
+  invoice.LinkedTxn = [...(invoice.LinkedTxn ?? []), { TxnId: credit.Id, TxnType: "CreditMemo" }];
+  invoice.Balance = Math.max(0, Math.round((invoice.Balance - amount) * 100) / 100);
+  invoice.SyncToken = String(Number(invoice.SyncToken) + 1);
+  return credit;
 }
 
 export function qboMockFetch(state: QboMockState = shared): typeof fetch {

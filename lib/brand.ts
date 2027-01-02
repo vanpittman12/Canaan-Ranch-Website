@@ -47,6 +47,8 @@ export const brand = {
   agentContact: "Andrew Fuddy",
   venue: "Pasco County, Florida",
   defaultPerGtRate: 6000,
+  /** Site permitted tortoise capacity. A later settings page will make this editable. */
+  defaultTotalCapacity: 3000,
   /** All-in juvenile price; not added on top of the adult Per GT Rate. */
   juvenileRate: 3000,
   /** Seller-side witness. Same every reservation; not collected on public intake. */

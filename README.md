@@ -392,8 +392,11 @@ Both switches stay **off** in production `wrangler.jsonc` after merge:
 | `AGENT_PORTAL_ENABLED` | Agent portal, invites, delivery submission, invoice creation, and the invoice-retry cron |
 | `FWC_MATCH_ENABLED` | Admin FWC permit checks. Also needs `QBO_SETUP_ENABLED`. Off in production. |
 | `FIRMS_ENABLED` | Agent firms, firm logins, engagement assignment, firm letter issue, and commission setup. Also needs `QBO_SETUP_ENABLED` and `AGENT_PORTAL_ENABLED`. Off in production. A separate switch keeps the current per-agent portal unchanged until this is turned on. |
+| `ADMIN_OVERSIGHT_ENABLED` | Admin overview, payment snapshots, notes, history, documents, and accountant CSV files. Off in production. |
 
-With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work. With `FWC_MATCH_ENABLED` off, the FWC lookup endpoints return 404 and admin shows no FWC check panel. With `FIRMS_ENABLED` off, firm pages stay hidden and agent access stays one login per permit, as before. Apply migration `0007_agent_firms.sql` before turning firms on.
+With both off, `/agent` returns 404, no invites or invoice alerts go out, and the cron does no new work. With `FWC_MATCH_ENABLED` off, the FWC lookup endpoints return 404 and admin shows no FWC check panel. With `FIRMS_ENABLED` off, firm pages stay hidden and agent access stays one login per permit, as before. Apply migration `0007_agent_firms.sql` before turning firms on. With `ADMIN_OVERSIGHT_ENABLED` off, admin stays on the review ledger and the new overview, payment, export, and document routes stay closed. Apply migration `0008_admin_oversight.sql` before turning that flag on.
+
+Reserved tortoises count only after the reservation letter is issued. Remaining is the permitted site total (3,000) minus reserved, without counting delivered tortoises twice. Going over that total is informational only. Payment tracking only reads QuickBooks; it never records a payment. Credit memos are usually applied through a Payment whose lines link both the invoice and the credit memo, often with a $0 payment total. That split must be checked against a QuickBooks sandbox once Intuit keys exist.
 
 FWC lookup secret (never commit the value): `FWC_SYNC_TOKEN`. The lookup computer sends it as `Authorization: Bearer …` to `GET /api/fwc/permits` and `POST /api/fwc/results`. Apply migration `0006_fwc_match.sql` before turning the flag on.
 

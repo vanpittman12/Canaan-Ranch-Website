@@ -10,6 +10,8 @@ export const DOCUSIGN_POLL_PATH = "/api/docusign/poll";
 export const INTAKE_DRAFT_SWEEP_PATH = "/api/intake-drafts/sweep";
 export const AGENT_INVOICE_RETRY_PATH = "/api/agent/invoices/retry";
 export const AGENT_INVOICE_RETRY_LABEL = "canaan-preserve:agent-invoice-retry:v1";
+export const ADMIN_PAYMENT_REFRESH_PATH = "/api/admin/payments/refresh";
+export const ADMIN_PAYMENT_REFRESH_LABEL = "canaan-preserve:admin-payment-refresh:v1";
 const CRON_AUTH_LABEL = "canaan-preserve:docusign-poll:v1";
 /** Separate label so a token for one cron job cannot drive the other. */
 export const INTAKE_DRAFT_SWEEP_LABEL = "canaan-preserve:intake-draft-sweep:v1";

@@ -59,6 +59,7 @@ export type AgentStore = {
   getDelivery(id: string): Promise<DeliveryRecord | null>;
   getDeliveryByNonce(nonce: string): Promise<DeliveryRecord | null>;
   listDeliveries(engagementId: string): Promise<DeliveryRecord[]>;
+  listAllDeliveries(): Promise<DeliveryRecord[]>;
   listDeliveriesForPermit(permitId: string): Promise<DeliveryRecord[]>;
   saveDelivery(delivery: DeliveryRecord): Promise<void>;
   markInvoiceManual(id: string, rowVersion: number, error: string): Promise<boolean>;
@@ -98,6 +99,7 @@ export type AgentStore = {
   listDueInvoices(now: number, limit: number): Promise<DeliveryRecord[]>;
   addAudit(row: DeliveryAuditRecord): Promise<void>;
   listAudit(deliveryId: string): Promise<DeliveryAuditRecord[]>;
+  listAllAudit(): Promise<DeliveryAuditRecord[]>;
   getQboConnection(): Promise<QboConnectionRecord | null>;
   saveQboConnection(connection: QboConnectionRecord): Promise<void>;
   saveOAuthState(state: string, environment: string, expiresAt: number, adminSession: string): Promise<void>;
@@ -408,6 +410,9 @@ export function createMemoryAgentStore(): AgentStore {
     async listDeliveries(engagementId) {
       return memory.deliveries.filter((row) => row.engagementId === engagementId);
     },
+    async listAllDeliveries() {
+      return [...memory.deliveries];
+    },
     async listDeliveriesForPermit(permitId) {
       return memory.deliveries.filter((row) => row.permitId === permitId);
     },
@@ -657,6 +662,9 @@ export function createMemoryAgentStore(): AgentStore {
     },
     async listAudit(deliveryId) {
       return memory.audit.filter((row) => row.deliveryId === deliveryId);
+    },
+    async listAllAudit() {
+      return [...memory.audit];
     },
     async getQboConnection() {
       return memory.connection;
@@ -1294,6 +1302,11 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         .all();
       return results.map(deliveryFromDb);
     },
+    async listAllDeliveries() {
+      await ensure();
+      const { results } = await db.prepare(`SELECT * FROM deliveries ORDER BY submitted_at`).all();
+      return results.map(deliveryFromDb);
+    },
     async listDeliveriesForPermit(permitId) {
       await ensure();
       const { results } = await db
@@ -1710,6 +1723,20 @@ export function createD1AgentStore(db: D1Binding): AgentStore {
         .prepare(`SELECT * FROM delivery_audit WHERE delivery_id = ? ORDER BY at`)
         .bind(deliveryId)
         .all();
+      return results.map((row) => ({
+        id: String(row.id),
+        deliveryId: String(row.delivery_id),
+        action: String(row.action),
+        reason: String(row.reason),
+        actor: String(row.actor),
+        at: String(row.at),
+        beforeJson: row.before_json ? String(row.before_json) : null,
+        afterJson: row.after_json ? String(row.after_json) : null,
+      }));
+    },
+    async listAllAudit() {
+      await ensure();
+      const { results } = await db.prepare(`SELECT * FROM delivery_audit ORDER BY at`).all();
       return results.map((row) => ({
         id: String(row.id),
         deliveryId: String(row.delivery_id),

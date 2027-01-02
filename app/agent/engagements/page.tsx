@@ -3,8 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { logoutAgent, requireAgent } from "@/app/actions/agent";
 import { SiteHeader } from "@/components/site-header";
-import { listFirmEngagementViews } from "@/lib/agent/firms";
-import { firmsEnabled } from "@/lib/feature-flags";
+import { firmCommissionTotalsForUser, listFirmEngagementViews } from "@/lib/agent/firms";
+import { adminOversightEnabled, firmsEnabled } from "@/lib/feature-flags";
 import { formatUsd } from "@/lib/money";
 import { STATUS_LABELS } from "@/lib/types";
 
@@ -20,6 +20,7 @@ export default async function FirmEngagementsPage() {
   }
   const session = await requireAgent();
   const rows = await listFirmEngagementViews(session.email);
+  const commissionTotals = adminOversightEnabled() ? await firmCommissionTotalsForUser(session.email) : null;
 
   return (
     <div className="min-h-screen bg-paper">
@@ -53,6 +54,9 @@ export default async function FirmEngagementsPage() {
               <p className="text-sm text-muted">Estimated total: {formatUsd(row.estimatedTotal)}</p>
               <p className="text-sm text-muted">
                 Your commission: {row.commissionPercent == null ? "not set" : `${row.commissionPercent}%`}
+                {row.payments
+                  ? ` · pending ${formatUsd(row.payments.totals.pending / 100)} · owed ${formatUsd(row.payments.totals.owed / 100)} · paid ${formatUsd(row.payments.totals.paid / 100)}`
+                  : ""}
               </p>
               <Link className="btn-primary mt-4" href={`/agent/engagements/${row.engagementId}`}>
                 Open engagement
@@ -60,6 +64,12 @@ export default async function FirmEngagementsPage() {
             </li>
           ))}
         </ul>
+        {commissionTotals ? (
+          <p className="mt-6 text-sm text-muted">
+            Across your engagements: pending {formatUsd(commissionTotals.pending / 100)} · owed{" "}
+            {formatUsd(commissionTotals.owed / 100)} · paid {formatUsd(commissionTotals.paid / 100)}
+          </p>
+        ) : null}
       </main>
     </div>
   );

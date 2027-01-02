@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
+import { AdminNav } from "@/components/admin-nav";
+import { AdminNotes } from "@/components/admin-notes";
 import { DocumentDesk } from "@/components/document-desk";
 import { AdminFirmAssignment } from "@/components/admin-firm-assignment";
 import { AdminPermitPanel } from "@/components/admin-permit-panel";
@@ -12,8 +14,16 @@ import { ReviewForm } from "@/components/review-form";
 import { SiteHeader } from "@/components/site-header";
 import { StatusBadge } from "@/components/status-badge";
 import { brand } from "@/lib/brand";
+import { formatEastern } from "@/lib/agent/dates";
+import { listAdminDocuments } from "@/lib/admin/documents";
+import { loadEngagementHistory } from "@/lib/admin/history";
+import { formatUsdAmount, openInvoiceUrl, paymentStatusLabel } from "@/lib/admin/payments";
+import { getAdminStore } from "@/lib/admin/store";
+import { getAgentStore } from "@/lib/agent/store";
 import { describeDocuSignSeam } from "@/lib/docusign";
+import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { formatGopherTortoiseCount } from "@/lib/intake-steps";
+import { engagementRates } from "@/lib/agent/rates";
 import { addOneYear, dealEconomics, formatLongDate, formatUsd } from "@/lib/money";
 import { getEngagement } from "@/lib/store";
 import {
@@ -38,14 +48,28 @@ export default async function AdminEngagementPage({
     notFound();
   }
   const seam = describeDocuSignSeam();
-  const economics = dealEconomics(engagement.intake);
+  const oversight = adminOversightEnabled();
+  const rates = oversight ? engagementRates(engagement) : null;
+  const economics = rates
+    ? {
+        rateFormatted: formatUsd(rates.adultRate),
+        totalFormatted: formatUsd(engagement.intake.tortoiseCount * rates.adultRate),
+      }
+    : dealEconomics(engagement.intake);
+  const notes = oversight ? await (await getAdminStore()).listNotes(engagement.id) : [];
+  const history = oversight ? await loadEngagementHistory(engagement) : [];
+  const documents = oversight ? await listAdminDocuments(engagement) : [];
+  const snapshots = oversight ? await (await getAdminStore()).listSnapshots() : [];
+  const engagementSnapshots = snapshots.filter((row) => row.engagementId === engagement.id);
+  const deliveries = oversight && qboSetupEnabled() ? await (await getAgentStore()).listDeliveries(engagement.id) : [];
 
   return (
-    <div className="min-h-screen bg-paper">
+    <div className={oversight ? "min-h-screen overflow-x-hidden bg-paper" : "min-h-screen bg-paper"}>
       <SiteHeader variant="admin" />
-      <main className="mx-auto w-full max-w-6xl px-5 py-10 sm:px-8">
+      <main className={oversight ? "mx-auto w-full max-w-6xl px-4 py-8 sm:px-8" : "mx-auto w-full max-w-6xl px-5 py-10 sm:px-8"}>
+        {oversight ? <AdminNav /> : null}
         <Link href="/admin" className="text-sm text-muted hover:text-forest">
-          ← Back to queue
+          ← Back to {oversight ? "overview" : "queue"}
         </Link>
         <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -61,7 +85,9 @@ export default async function AdminEngagementPage({
             {engagement.archivedAt ? (
               <p className="mt-2 text-sm text-terracotta">
                 Hidden from the review ledger ·{" "}
-                {new Date(engagement.archivedAt).toLocaleString("en-US")}
+                {oversight
+                  ? formatEastern(engagement.archivedAt)
+                  : new Date(engagement.archivedAt).toLocaleString("en-US")}
               </p>
             ) : null}
           </div>
@@ -73,7 +99,7 @@ export default async function AdminEngagementPage({
             <section className="surface-card">
               <h2 className="type-h2 text-forest">Intake</h2>
               <dl className="mt-4 grid gap-3 text-sm">
-                <Row
+                <Row stacked={oversight}
                   label="Effective"
                   value={
                     engagement.effectiveDate
@@ -81,7 +107,7 @@ export default async function AdminEngagementPage({
                       : "Set on intake submission"
                   }
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Expiration"
                   value={
                     engagement.effectiveDate
@@ -89,39 +115,39 @@ export default async function AdminEngagementPage({
                       : "Set on intake submission"
                   }
                 />
-                <Row label="Buyer" value={engagement.intake.buyerLegalName} />
-                <Row label="Attention" value={engagement.intake.buyerAttention} />
-                <Row label="Title" value={displayValue(engagement.intake.buyerTitle)} />
-                <Row label="Email" value={engagement.intake.buyerEmail} />
-                <Row label="Phone" value={engagement.intake.buyerPhone} />
-                <Row
+                <Row stacked={oversight} label="Buyer" value={engagement.intake.buyerLegalName} />
+                <Row stacked={oversight} label="Attention" value={engagement.intake.buyerAttention} />
+                <Row stacked={oversight} label="Title" value={displayValue(engagement.intake.buyerTitle)} />
+                <Row stacked={oversight} label="Email" value={engagement.intake.buyerEmail} />
+                <Row stacked={oversight} label="Phone" value={engagement.intake.buyerPhone} />
+                <Row stacked={oversight}
                   label="Notice"
                   value={displayValue(buyerNoticeAddress(engagement.intake))}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Reserved capacity"
                   value={formatGopherTortoiseCount(engagement.intake.tortoiseCount)}
                 />
-                <Row label="Adult rate" value={`${economics.rateFormatted} per adult`} />
-                <Row label="Est. adult total" value={economics.totalFormatted} />
-                <Row label="County of relocation" value={engagement.intake.relocationCounty} />
-                <Row
+                <Row stacked={oversight} label="Adult rate" value={`${economics.rateFormatted} per adult`} />
+                <Row stacked={oversight} label="Est. adult total" value={economics.totalFormatted} />
+                <Row stacked={oversight} label="County of relocation" value={engagement.intake.relocationCounty} />
+                <Row stacked={oversight}
                   label="Buyer’s authorized agent"
                   value={displayValue(formatAuthorizedAgent(engagement.intake))}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Donor company affiliation"
                   value={engagement.intake.donorCompanyAffiliation}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Project name"
                   value={engagement.intake.donorSiteName || "—"}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Project description"
                   value={engagement.intake.donorSiteDescription || "—"}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Buyer witness"
                   value={displayValue(
                     formatBuyerWitness(
@@ -130,7 +156,7 @@ export default async function AdminEngagementPage({
                     ),
                   )}
                 />
-                <Row
+                <Row stacked={oversight}
                   label="Canaan witness (fixed)"
                   value={`${engagement.intake.sellerWitnessName} · ${engagement.intake.sellerWitnessEmail}`}
                 />
@@ -141,27 +167,27 @@ export default async function AdminEngagementPage({
             <section className="surface-card">
               <h2 className="type-h2 text-forest">Seller (static)</h2>
               <dl className="mt-4 grid gap-3 text-sm">
-                <Row label="Entity" value={brand.legalName} />
-                <Row label="Brand" value={brand.name} />
-                <Row label="Attention" value={brand.attention} />
-                <Row label="Address" value={brand.addressLine} />
-                <Row label="Signatory" value={`${brand.signatoryName}, ${brand.signatoryTitle}`} />
-                <Row label="Agent" value={`${brand.agentName} / ${brand.agentContact}`} />
-                <Row label="Venue" value={brand.venue} />
-                <Row
+                <Row stacked={oversight} label="Entity" value={brand.legalName} />
+                <Row stacked={oversight} label="Brand" value={brand.name} />
+                <Row stacked={oversight} label="Attention" value={brand.attention} />
+                <Row stacked={oversight} label="Address" value={brand.addressLine} />
+                <Row stacked={oversight} label="Signatory" value={`${brand.signatoryName}, ${brand.signatoryTitle}`} />
+                <Row stacked={oversight} label="Agent" value={`${brand.agentName} / ${brand.agentContact}`} />
+                <Row stacked={oversight} label="Venue" value={brand.venue} />
+                <Row stacked={oversight}
                   label="Juvenile rate"
                   value={`${formatUsd(brand.juvenileRate)} per juvenile (all-in, not added to the adult rate)`}
                 />
-                <Row label="Deposits" value="None required" />
-                <Row label="FWC status" value={brand.fwcStatus} />
+                <Row stacked={oversight} label="Deposits" value="None required" />
+                <Row stacked={oversight} label="FWC status" value={brand.fwcStatus} />
               </dl>
             </section>
 
             <section className="surface-card">
               <h2 className="type-h2 text-forest">Signature</h2>
               <dl className="mt-4 grid gap-3 text-sm">
-                <Row label="Method" value={engagement.signingMethod ?? "Not selected"} />
-                <Row
+                <Row stacked={oversight} label="Method" value={engagement.signingMethod ?? "Not selected"} />
+                <Row stacked={oversight}
                   label="Artifact"
                   value={
                     engagement.signedArtifact
@@ -169,11 +195,11 @@ export default async function AdminEngagementPage({
                       : "None on file"
                   }
                 />
-                <Row label="DocuSign mode" value={seam.mode} />
-                <Row label="Envelope" value={engagement.docusign.envelopeId ?? "—"} />
-                <Row label="Envelope status" value={engagement.docusign.status} />
+                <Row stacked={oversight} label="DocuSign mode" value={seam.mode} />
+                <Row stacked={oversight} label="Envelope" value={engagement.docusign.envelopeId ?? "—"} />
+                <Row stacked={oversight} label="Envelope status" value={engagement.docusign.status} />
                 {engagement.docusign.recipients.length > 0 ? (
-                  <Row
+                  <Row stacked={oversight}
                     label="Routing"
                     value={engagement.docusign.recipients
                       .map((recipient) => `${recipient.role}: ${recipient.email}`)
@@ -201,6 +227,91 @@ export default async function AdminEngagementPage({
 
             <AdminFirmAssignment engagement={engagement} />
 
+            {oversight ? (
+              <section className="surface-card">
+                <h2 className="type-h2 text-forest">Payments</h2>
+                <p className="mt-2 text-sm text-muted">
+                  Copied from QuickBooks. This page does not record payments.
+                </p>
+                {engagementSnapshots.length === 0 ? (
+                  <p className="mt-3 text-sm text-muted">No payment snapshot yet. Use Refresh payments on the overview.</p>
+                ) : (
+                  <ul className="mt-4 space-y-3 text-sm">
+                    {engagementSnapshots.map((row) => {
+                      const href = openInvoiceUrl(row.qboInvoiceId);
+                      return (
+                        <li key={row.deliveryId} className="rounded-[12px] border border-line p-3">
+                          <p className="font-medium">
+                            Invoice {row.docNumber ?? row.qboInvoiceId} · {paymentStatusLabel(row)}
+                          </p>
+                          <p className="text-muted">
+                            Paid {formatUsdAmount(row.amountPaid)} · balance {formatUsdAmount(row.balance ?? 0)}
+                            {row.dueDate ? ` · due ${row.dueDate}` : ""}
+                          </p>
+                          <p className="text-muted">Last refreshed {formatEastern(row.lastRefreshed)}</p>
+                          {href ? (
+                            <a className="text-forest underline" href={href} target="_blank" rel="noreferrer">
+                              Open in QuickBooks
+                            </a>
+                          ) : (
+                            <p className="text-muted">QuickBooks is in mock mode, so there is no invoice page to open.</p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {deliveries.length > 0 && engagementSnapshots.length === 0 ? (
+                  <p className="mt-2 text-sm text-muted">{deliveries.length} deliveries on this engagement.</p>
+                ) : null}
+              </section>
+            ) : null}
+
+            {oversight ? (
+              <section className="surface-card">
+                <h2 className="type-h2 text-forest">Documents</h2>
+                <ul className="mt-4 space-y-2 text-sm">
+                  {documents.map((doc) => (
+                    <li key={doc.kind}>
+                      {doc.available ? (
+                        <a
+                          className="text-forest underline"
+                          href={`/api/admin/engagements/${engagement.id}/documents/${doc.kind}`}
+                        >
+                          {doc.label}
+                        </a>
+                      ) : (
+                        <span className="text-muted">{doc.label}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {oversight ? <AdminNotes engagementId={engagement.id} notes={notes} /> : null}
+
+            {oversight ? (
+              <section className="surface-card">
+                <h2 className="type-h2 text-forest">History</h2>
+                {history.length === 0 ? (
+                  <p className="mt-3 text-sm text-muted">No recorded history yet.</p>
+                ) : (
+                  <ol className="mt-4 space-y-4">
+                    {history.map((item) => (
+                      <li key={item.id} className="text-sm">
+                        <p className="font-medium text-ink">{item.summary}</p>
+                        <p className="text-muted">
+                          {item.actor} · {formatEastern(item.at)}
+                        </p>
+                        {item.detail ? <p className="mt-1 text-ink/80">{item.detail}</p> : null}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+            ) : null}
+
             <AdminPermitPanel engagement={engagement} />
 
             <ReservationLetterForm engagement={engagement} />
@@ -227,7 +338,9 @@ export default async function AdminEngagementPage({
                         {review.decision.replace("_", " ")} · {review.reviewer}
                       </p>
                       <p className="text-muted">
-                        {new Date(review.reviewedAt).toLocaleString("en-US")}
+                        {oversight
+                          ? formatEastern(review.reviewedAt)
+                          : new Date(review.reviewedAt).toLocaleString("en-US")}
                       </p>
                       {review.note ? <p className="mt-1 text-ink/80">{review.note}</p> : null}
                     </li>
@@ -251,11 +364,19 @@ export default async function AdminEngagementPage({
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({
+  label,
+  value,
+  stacked = false,
+}: {
+  label: string;
+  value: string;
+  stacked?: boolean;
+}) {
   return (
-    <div className="grid grid-cols-[8.25rem_1fr] gap-3">
+    <div className={stacked ? "grid gap-1 sm:grid-cols-[8.25rem_1fr] sm:gap-3" : "grid grid-cols-[8.25rem_1fr] gap-3"}>
       <dt className="text-muted">{label}</dt>
-      <dd className="text-ink">{value}</dd>
+      <dd className={stacked ? "break-words text-ink" : "text-ink"}>{value}</dd>
     </div>
   );
 }

@@ -202,7 +202,7 @@ export async function recordAdminCommissionPayout(
       paidDate: String(formData.get("paidDate") ?? ""),
       reference: String(formData.get("reference") ?? ""),
       note: String(formData.get("note") ?? ""),
-      invoiceIds: String(formData.get("invoiceIds") ?? ""),
+      invoiceIds: formData.getAll("invoiceIds").map(String).filter(Boolean).join(",") || String(formData.get("invoiceIds") ?? ""),
     });
   } catch (error) {
     return fail(error, "Unable to record the payout.");
