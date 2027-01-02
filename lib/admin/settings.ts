@@ -143,12 +143,9 @@ export async function saveDefaultRateSettings(
   if (!adminOversightEnabled()) {
     throw new Error("Admin oversight is off.");
   }
-  if (!Number.isInteger(input.adultRate) || input.adultRate < 1) {
-    throw new Error("Enter a whole-dollar adult rate of 1 or more.");
-  }
-  if (!Number.isInteger(input.juvenileRate) || input.juvenileRate < 1) {
-    throw new Error("Enter a whole-dollar juvenile rate of 1 or more.");
-  }
+  const { parseTortoiseRate } = await import("./rate-limits");
+  parseTortoiseRate(input.adultRate, "adult rate");
+  parseTortoiseRate(input.juvenileRate, "juvenile rate");
   const adult = await writeSetting("default_adult_rate", String(input.adultRate), actor);
   const juvenile = await writeSetting("default_juvenile_rate", String(input.juvenileRate), actor);
   return { adult, juvenile };
@@ -164,6 +161,9 @@ export async function saveNotificationEmailSetting(raw: string, actor = "Van") {
   }
   if (parsed.emails.length === 0) {
     throw new Error("Keep at least one notification email.");
+  }
+  if (parsed.tooMany) {
+    throw new Error("Keep the notification list to 10 addresses or fewer.");
   }
   return writeSetting("notification_emails", JSON.stringify(parsed.emails), actor);
 }

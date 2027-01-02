@@ -175,6 +175,19 @@ export function adminSessionIdFromToken(token: string | undefined | null) {
  * Signature + expiry only (no D1). Used by the edge proxy as a cheap pre-check;
  * pages and actions call `verifyAdminSession`, which also checks revocation.
  */
+export async function isSignedAdminCookie(token: string | undefined | null) {
+  const parsed = parseSession(token);
+  if (!parsed) {
+    return false;
+  }
+  const expected = await sign(parsed.payload);
+  if (!signaturesMatch(parsed.signature, expected)) {
+    return false;
+  }
+  const ageMs = Date.now() - parsed.issuedAt;
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < MAX_AGE_SECONDS * 1000;
+}
+
 export async function verifyAdminSessionSignature(token: string | undefined | null) {
   const parsed = parseSession(token);
   if (!parsed) {
@@ -184,7 +197,7 @@ export async function verifyAdminSessionSignature(token: string | undefined | nu
     return false;
   }
   if (adminOversightEnabled() && !parsed.sessionId) {
-    // Allow a still-valid older cookie until it expires.
+    return false;
   }
   const expected = await sign(parsed.payload);
   if (!signaturesMatch(parsed.signature, expected)) {
@@ -206,8 +219,7 @@ export async function verifyAdminSession(token: string | undefined | null) {
     return parsed.sessionId == null;
   }
   if (!parsed.sessionId) {
-    // Older cookies issued before per-session records still work until they expire.
-    return true;
+    return false;
   }
   const { touchAdminSession } = await import("./admin/sessions");
   return touchAdminSession(parsed.sessionId);

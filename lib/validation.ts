@@ -105,7 +105,7 @@ export function publicIntakeFields(
   return {
     ...input,
     perGtRate: rates?.adultRate ?? brand.defaultPerGtRate,
-    juvenileRate: rates?.juvenileRate ?? brand.juvenileRate,
+    ...(rates?.juvenileRate != null ? { juvenileRate: rates.juvenileRate } : {}),
     sellerWitnessName: witness.name,
     sellerWitnessEmail: witness.email,
   };

@@ -27,6 +27,33 @@ export async function saveEngagement(next: Engagement) {
   return (await getStore()).saveEngagement(next);
 }
 
+/**
+ * Re-read the current record, apply a change, and save only if nobody else
+ * wrote in between. Retries so a DocuSign send and a rate change cannot
+ * overwrite each other.
+ */
+export async function updateEngagement(
+  id: string,
+  mutator: (current: Engagement) => Engagement | Promise<Engagement>,
+) {
+  const store = await getStore();
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const current = await store.getEngagement(id);
+    if (!current) {
+      throw new Error("Engagement not found.");
+    }
+    const next = await mutator(current);
+    const saved = await store.saveEngagementIfUnchanged(
+      { ...next, id: current.id },
+      current.updatedAt,
+    );
+    if (saved) {
+      return saved;
+    }
+  }
+  throw new Error("This engagement changed while saving. Try again.");
+}
+
 export async function putUpload(storedName: string, bytes: Uint8Array) {
   return (await getStore()).putUpload(storedName, bytes);
 }

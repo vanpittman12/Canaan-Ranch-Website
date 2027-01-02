@@ -1,6 +1,7 @@
 import { getAgentStore } from "../agent/store";
 import { qboSetupEnabled } from "../feature-flags";
-import { getEngagement, saveEngagement } from "../store";
+import { getEngagement, updateEngagement } from "../store";
+import { parseTortoiseRate } from "./rate-limits";
 import type { IntakeFields } from "../types";
 import { recordAdminEvent } from "./events";
 import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
@@ -91,33 +92,34 @@ export async function editEngagementDetails(
   let adultRate = engagement.intake.perGtRate;
   let juvenileRate = engagement.intake.juvenileRate;
   if (input.adultRate != null) {
-    if (!Number.isInteger(input.adultRate) || input.adultRate < 1) {
-      throw new Error("Enter a whole-dollar adult rate of 1 or more.");
-    }
+    parseTortoiseRate(input.adultRate, "adult rate");
     if (input.adultRate !== adultRate) {
       changes.push(`adult rate: ${adultRate} → ${input.adultRate}`);
     }
     adultRate = input.adultRate;
   }
   if (input.juvenileRate != null) {
-    if (!Number.isInteger(input.juvenileRate) || input.juvenileRate < 1) {
-      throw new Error("Enter a whole-dollar juvenile rate of 1 or more.");
-    }
+    parseTortoiseRate(input.juvenileRate, "juvenile rate");
     if (input.juvenileRate !== (juvenileRate || 0)) {
       changes.push(`juvenile rate: ${juvenileRate ?? "unset"} → ${input.juvenileRate}`);
     }
     juvenileRate = input.juvenileRate;
   }
 
-  const saved = {
-    ...engagement,
-    intake: {
-      ...nextIntake,
-      perGtRate: adultRate,
-      juvenileRate,
-    },
-  };
-  await saveEngagement(saved);
+  const saved = await updateEngagement(engagementId, (current) => {
+    if (termsAreLocked(current)) {
+      throw new Error(AMENDMENT_NEEDED);
+    }
+    return {
+      ...current,
+      intake: {
+        ...current.intake,
+        ...nextIntake,
+        perGtRate: adultRate,
+        juvenileRate,
+      },
+    };
+  });
   await persistRateSnapshot(saved, "admin-edit", {
     adultRate,
     juvenileRate: juvenileRate || saved.intake.juvenileRate || brand.juvenileRate,

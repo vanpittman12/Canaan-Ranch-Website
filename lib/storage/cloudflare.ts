@@ -130,6 +130,36 @@ export const cloudflareStore: EngagementStore = {
     return updated;
   },
 
+  async saveEngagementIfUnchanged(next: Engagement, expectedUpdatedAt: string) {
+    const { db } = await bindings();
+    await ensureSchema(db);
+    const updated = stampUpdated(next);
+    const result = await db
+      .prepare(
+        `UPDATE engagements SET reference = ?, status = ?, updated_at = ?, payload = ? WHERE id = ? AND updated_at = ?`,
+      )
+      .bind(
+        updated.reference,
+        updated.status,
+        updated.updatedAt,
+        JSON.stringify(updated),
+        updated.id,
+        expectedUpdatedAt,
+      )
+      .run();
+    if (!result.success) {
+      throw new Error("Engagement not found.");
+    }
+    if (!result.meta?.changes) {
+      const current = await this.getEngagement(next.id);
+      if (!current) {
+        throw new Error("Engagement not found.");
+      }
+      return null;
+    }
+    return updated;
+  },
+
   async putUpload(storedName: string, bytes: Uint8Array) {
     const { uploads } = await bindings();
     await uploads.put(uploadObjectKey(storedName), bytes, {

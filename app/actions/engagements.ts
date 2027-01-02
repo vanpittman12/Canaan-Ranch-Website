@@ -23,6 +23,7 @@ import {
   getEngagement,
   putUpload,
   saveEngagement,
+  updateEngagement,
 } from "@/lib/store";
 import { hasPdfMagicBytes } from "@/lib/http";
 import { originalFileName } from "@/lib/storage/names";
@@ -83,10 +84,14 @@ export async function createEngagement(
   }
   await recordRateLimitHit(limitKey, INTAKE_SUBMIT_RULE);
 
-  const { loadDefaultRates } = await import("@/lib/admin/settings");
-  const { snapshotRatesAtIntake } = await import("@/lib/admin/rate-snapshots");
-  const rates = await loadDefaultRates();
+  const { adminOversightEnabled } = await import("@/lib/feature-flags");
   const engagement = await persistAndNotifyNewEngagement(async () => {
+    if (!adminOversightEnabled()) {
+      return createEngagementRecord(publicIntakeFields(parsed.data));
+    }
+    const { loadDefaultRates } = await import("@/lib/admin/settings");
+    const { snapshotRatesAtIntake } = await import("@/lib/admin/rate-snapshots");
+    const rates = await loadDefaultRates();
     const created = await createEngagementRecord(publicIntakeFields(parsed.data, rates));
     await snapshotRatesAtIntake(created);
     return (await getEngagement(created.id)) ?? created;
@@ -155,12 +160,20 @@ export async function submitEngagement(
     if (shouldSendDocuSignOnSubmit(next)) {
       try {
         next = await sendDocuSignForEngagement(next);
-        await saveEngagement(next);
+        next = await updateEngagement(engagementId, (current) => ({
+          ...current,
+          docusign: next.docusign,
+          status: current.status === "pending_review" && next.status === "accepted" ? "accepted" : current.status,
+          acceptedAt: current.acceptedAt ?? next.acceptedAt,
+        }));
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Unable to send DocuSign envelope.";
-        next = recordDocuSignSendFailure(next, message, "intake_submit");
-        await saveEngagement(next);
+        const failed = recordDocuSignSendFailure(next, message, "intake_submit");
+        next = await updateEngagement(engagementId, (current) => ({
+          ...current,
+          docusign: failed.docusign,
+        }));
       }
     }
   } catch (error) {

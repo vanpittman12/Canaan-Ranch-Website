@@ -30,7 +30,7 @@ const DOCUMENT_XML = "word/document.xml";
 const SAMPLE_COUNT = "seventeen (17)";
 const SAMPLE_TOTAL = "one hundred two thousand dollars ($102,000.00)";
 const SAMPLE_ADULT_RATE = "six thousand dollars ($6,000.00)";
-const SAMPLE_JUVENILE_RATE = "$3,000";
+const SAMPLE_JUVENILE_FEE = "$3,000 for each Juvenile";
 const BUYER_ENTITY = "Responsible party entity name";
 const BUYER_CONTACT = "Contact name";
 const BUYER_STREET = "Street address";
@@ -166,7 +166,10 @@ export function buildAgreementReplacements(engagement: Engagement): Array<[strin
     replacements.push([SAMPLE_ADULT_RATE, formatAdultRatePhrase(rates.adultRate)]);
   }
   if (rates.juvenileRate !== brand.juvenileRate) {
-    replacements.push([SAMPLE_JUVENILE_RATE, formatJuvenileRatePhrase(rates.juvenileRate)]);
+    replacements.push([
+      SAMPLE_JUVENILE_FEE,
+      `${formatJuvenileRatePhrase(rates.juvenileRate)} for each Juvenile`,
+    ]);
   }
   return replacements;
 }

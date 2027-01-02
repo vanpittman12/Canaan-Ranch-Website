@@ -1,6 +1,7 @@
 import { brand } from "../brand";
-import { getEngagement, listEngagements, saveEngagement } from "../store";
+import { getEngagement, listEngagements, updateEngagement } from "../store";
 import type { Engagement } from "../types";
+import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
 import { loadDefaultRates } from "./settings";
 import { getAdminSettingsStore } from "./settings-store";
 
@@ -28,13 +29,18 @@ export async function persistRateSnapshot(
   const juvenileMissing = !engagement.intake.juvenileRate;
   const adultMissing = !engagement.intake.perGtRate;
   if (juvenileMissing || adultMissing || rates) {
-    await saveEngagement({
-      ...engagement,
-      intake: {
-        ...engagement.intake,
-        perGtRate: nextRates.adultRate,
-        juvenileRate: nextRates.juvenileRate,
-      },
+    await updateEngagement(engagement.id, (current) => {
+      if (source !== "intake" && source !== "backfill" && termsAreLocked(current)) {
+        throw new Error(AMENDMENT_NEEDED);
+      }
+      return {
+        ...current,
+        intake: {
+          ...current.intake,
+          perGtRate: nextRates.adultRate,
+          juvenileRate: nextRates.juvenileRate,
+        },
+      };
     });
   }
   return nextRates;
@@ -57,21 +63,22 @@ export async function backfillEngagementRateSnapshots() {
   const engagements = await listEngagements();
   const store = await getAdminSettingsStore();
   for (const engagement of engagements) {
-    const existing = await store.getRateSnapshot(engagement.id);
+    const fresh = (await getEngagement(engagement.id)) ?? engagement;
+    const existing = await store.getRateSnapshot(fresh.id);
     if (existing) {
-      if (!engagement.intake.juvenileRate || !engagement.intake.perGtRate) {
-        await saveEngagement({
-          ...engagement,
+      if (!fresh.intake.juvenileRate || !fresh.intake.perGtRate) {
+        await updateEngagement(fresh.id, (current) => ({
+          ...current,
           intake: {
-            ...engagement.intake,
-            perGtRate: existing.adultRate,
-            juvenileRate: existing.juvenileRate,
+            ...current.intake,
+            perGtRate: current.intake.perGtRate || existing.adultRate,
+            juvenileRate: current.intake.juvenileRate || existing.juvenileRate,
           },
-        });
+        }));
       }
       continue;
     }
-    await persistRateSnapshot(engagement, "backfill", snapshotRatesFromEngagement(engagement));
+    await persistRateSnapshot(fresh, "backfill", snapshotRatesFromEngagement(fresh));
   }
 }
 
@@ -83,6 +90,9 @@ export async function applyEngagementRates(
   const engagement = await getEngagement(engagementId);
   if (!engagement) {
     throw new Error("Engagement not found.");
+  }
+  if (termsAreLocked(engagement)) {
+    throw new Error(AMENDMENT_NEEDED);
   }
   await persistRateSnapshot(engagement, source, rates);
   return getEngagement(engagementId);

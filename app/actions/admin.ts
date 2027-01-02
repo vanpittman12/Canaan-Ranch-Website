@@ -31,7 +31,7 @@ import {
   approveAndSendReservationLetter,
   persistReservationLetter,
 } from "@/lib/reservation-letter-persist";
-import { getEngagement, putUpload, saveEngagement } from "@/lib/store";
+import { getEngagement, putUpload, saveEngagement, updateEngagement } from "@/lib/store";
 import {
   ADMIN_LOGIN_RULE,
   bumpAdminSessionVersion,
@@ -41,12 +41,27 @@ import {
   recordRateLimitHit,
 } from "@/lib/security-state";
 import { verifyTurnstile } from "@/lib/turnstile";
-import type { ReviewDecision } from "@/lib/types";
+import type { Engagement, ReviewDecision } from "@/lib/types";
 import { recordAdminEvent } from "@/lib/admin/events";
 
 export type AdminActionState = {
   error?: string;
 };
+
+async function mergeDocuSignSend(
+  engagementId: string,
+  sent: Pick<Engagement, "docusign" | "status" | "acceptedAt">,
+) {
+  return updateEngagement(engagementId, (current) => ({
+    ...current,
+    status:
+      current.status === "pending_review" && sent.status === "accepted"
+        ? "accepted"
+        : current.status,
+    acceptedAt: current.acceptedAt ?? sent.acceptedAt,
+    docusign: sent.docusign,
+  }));
+}
 
 export async function requireAdmin() {
   const jar = await cookies();
@@ -113,10 +128,12 @@ export async function logoutAdmin() {
   const jar = await cookies();
   const token = jar.get(ADMIN_COOKIE)?.value;
   // Only a valid session may revoke (prevents anonymous logout-spam).
-  if (await verifyAdminSession(token)) {
-    const { adminOversightEnabled } = await import("@/lib/feature-flags");
+  const { adminOversightEnabled } = await import("@/lib/feature-flags");
+  const { adminSessionIdFromToken, isSignedAdminCookie } = await import("@/lib/auth");
+  if (adminOversightEnabled() && token && (await isSignedAdminCookie(token)) && !adminSessionIdFromToken(token)) {
+    await bumpAdminSessionVersion();
+  } else if (await verifyAdminSession(token)) {
     if (adminOversightEnabled()) {
-      const { adminSessionIdFromToken } = await import("@/lib/auth");
       const { revokeAdminSessionByToken } = await import("@/lib/admin/sessions");
       await revokeAdminSessionByToken(adminSessionIdFromToken(token));
     } else {
@@ -166,13 +183,13 @@ export async function reviewEngagement(
   if (decision === "accept" && shouldSendDocuSignOnSubmit(next)) {
     try {
       next = await sendDocuSignForEngagement(next);
-      await saveEngagement(next);
+      next = await mergeDocuSignSend(engagementId, next);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unable to send DocuSign envelope.";
       // Keep Accepted; surface the send failure for Resend DocuSign.
       next = recordDocuSignSendFailure(next, message, "accept");
-      await saveEngagement(next);
+      next = await mergeDocuSignSend(engagementId, next);
     }
   }
 
@@ -214,11 +231,11 @@ export async function resendDocuSign(
 
   try {
     const next = await sendDocuSignForEngagement(engagement);
-    await saveEngagement(next);
+    await mergeDocuSignSend(engagementId, next);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unable to resend DocuSign envelope.";
-    await saveEngagement(recordDocuSignSendFailure(engagement, message, "resend"));
+    await mergeDocuSignSend(engagementId, recordDocuSignSendFailure(engagement, message, "resend"));
     return { error: message };
   }
 
@@ -393,26 +410,46 @@ export async function overridePerGtRate(
   }
   const rate = Number(formData.get("perGtRate"));
   const juvenileRaw = formData.get("juvenileRate");
-  if (!Number.isFinite(rate) || rate < 1) {
-    return { error: "Enter a valid per-GT rate." };
+  const { parseTortoiseRate } = await import("@/lib/admin/rate-limits");
+  let adultRate: number;
+  try {
+    adultRate = parseTortoiseRate(Math.round(rate), "adult rate");
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Enter a valid per-GT rate." };
   }
   const juvenileRate =
     juvenileRaw == null || String(juvenileRaw).trim() === ""
       ? engagement.intake.juvenileRate
       : Number(juvenileRaw);
-  if (juvenileRaw != null && String(juvenileRaw).trim() !== "" && (!Number.isFinite(juvenileRate) || Number(juvenileRate) < 1)) {
-    return { error: "Enter a valid juvenile rate." };
+  if (juvenileRaw != null && String(juvenileRaw).trim() !== "") {
+    try {
+      parseTortoiseRate(Math.round(Number(juvenileRate)), "juvenile rate");
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Enter a valid juvenile rate." };
+    }
   }
 
-  const next = {
-    ...engagement,
-    intake: {
-      ...engagement.intake,
-      perGtRate: Math.round(rate),
-      juvenileRate: juvenileRate == null ? engagement.intake.juvenileRate : Math.round(Number(juvenileRate)),
-    },
-  };
-  await saveEngagement(next);
+  const { updateEngagement } = await import("@/lib/store");
+  let next;
+  try {
+    const lock = adminOversightEnabled() ? await import("@/lib/admin/lock") : null;
+    next = await updateEngagement(engagementId, (current) => {
+      if (lock?.termsAreLocked(current)) {
+        throw new Error(lock.AMENDMENT_NEEDED);
+      }
+      return {
+        ...current,
+        intake: {
+          ...current.intake,
+          perGtRate: adultRate,
+          juvenileRate:
+            juvenileRate == null ? current.intake.juvenileRate : Math.round(Number(juvenileRate)),
+        },
+      };
+    });
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Unable to update the rate." };
+  }
   if (adminOversightEnabled()) {
     const { persistRateSnapshot } = await import("@/lib/admin/rate-snapshots");
     await persistRateSnapshot(next, "admin-override", {

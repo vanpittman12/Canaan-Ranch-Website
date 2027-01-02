@@ -96,6 +96,22 @@ export const fileStore: EngagementStore = {
     });
   },
 
+  async saveEngagementIfUnchanged(next: Engagement, expectedUpdatedAt: string) {
+    return enqueueWrite(async () => {
+      const items = await readAll();
+      const index = items.findIndex((item) => item.id === next.id);
+      if (index === -1) {
+        throw new Error("Engagement not found.");
+      }
+      if (items[index]?.updatedAt !== expectedUpdatedAt) {
+        return null;
+      }
+      items[index] = stampUpdated(next);
+      await writeAll(items);
+      return items[index];
+    });
+  },
+
   async putUpload(storedName: string, bytes: Uint8Array) {
     await ensureDataDir();
     await writeFile(storedUploadPath(storedName), bytes);

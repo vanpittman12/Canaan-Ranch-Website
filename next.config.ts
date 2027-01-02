@@ -38,7 +38,8 @@ const nextConfig: NextConfig = {
       bodySizeLimit: "12mb",
     },
   },
-  // `/intake` is force-static. Next’s default for that is a one-year CDN
+  // `/intake` reads current default rates, so it is rendered per request.
+  // It still sends a short cache header. Next’s default for a static page is a one-year CDN
   // s-maxage, and the live document is a CDN HIT. The HTML names the client
   // chunks, so that HIT keeps the previous Submit bundle after a deploy.
   // Hashed `/_next/static` files stay immutable. Do not set s-maxage here:

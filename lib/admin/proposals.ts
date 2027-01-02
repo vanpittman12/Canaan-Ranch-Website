@@ -5,6 +5,7 @@ import { recordAdminEvent } from "./events";
 import { AMENDMENT_NEEDED, termsAreLocked } from "./lock";
 import { applyEngagementRates } from "./rate-snapshots";
 import { getAdminSettingsStore } from "./settings-store";
+import { parseTortoiseRate } from "./rate-limits";
 import type { RateProposal } from "./settings-types";
 
 function requireOversightAndFirms() {
@@ -17,11 +18,11 @@ function parseOptionalRate(value: unknown, label: string) {
   if (value == null || value === "") {
     return null;
   }
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
-    throw new Error(`Enter a whole-dollar ${label} of 1 or more, or leave it blank.`);
+  try {
+    return parseTortoiseRate(value, label);
+  } catch {
+    throw new Error(`Enter a whole-dollar ${label} from 1 to 100,000, or leave it blank.`);
   }
-  return n;
 }
 
 export async function proposeFirmRates(input: {
@@ -112,6 +113,22 @@ export async function decideRateProposal(input: {
     throw new Error(AMENDMENT_NEEDED);
   }
   const actor = input.actor ?? "Van";
+  if (input.decision === "approved") {
+    const fresh = (await getEngagement(proposal.engagementId)) ?? engagement;
+    if (termsAreLocked(fresh)) {
+      throw new Error(AMENDMENT_NEEDED);
+    }
+    const { engagementRates } = await import("../agent/rates");
+    const current = engagementRates(fresh);
+    await applyEngagementRates(
+      fresh.id,
+      {
+        adultRate: proposal.adultRate ?? current.adultRate,
+        juvenileRate: proposal.juvenileRate ?? current.juvenileRate,
+      },
+      "proposal",
+    );
+  }
   const decided: RateProposal = {
     ...proposal,
     status: input.decision,
@@ -120,18 +137,6 @@ export async function decideRateProposal(input: {
     decisionReason: reason,
   };
   await store.saveProposal(decided);
-  if (input.decision === "approved") {
-    const { engagementRates } = await import("../agent/rates");
-    const current = engagementRates(engagement);
-    await applyEngagementRates(
-      engagement.id,
-      {
-        adultRate: proposal.adultRate ?? current.adultRate,
-        juvenileRate: proposal.juvenileRate ?? current.juvenileRate,
-      },
-      "proposal",
-    );
-  }
   await recordAdminEvent({
     engagementId: proposal.engagementId,
     kind: "rate_proposal_decision",

@@ -41,7 +41,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { updateIntake } from "@/app/actions/engagements";
 import AdminSettingsPage from "@/app/admin/settings/page";
 import AdminSessionsPage from "@/app/admin/sessions/page";
+import { logoutAdmin } from "@/app/actions/admin";
 import { ADMIN_COOKIE, createAdminSession, verifyAdminSession } from "./auth";
+import { publicIntakeFields, intakeSchema } from "./validation";
+import { applyEngagementRates } from "./admin/rate-snapshots";
+import { saveEngagement as saveEngagementRecord, updateEngagement } from "./store";
+import { currentAdminSessionVersion, resetSecurityStateForTests } from "./security-state";
 import { engagementRates } from "./agent/rates";
 import { addFirm, addFirmUser, assignEngagementFirm } from "./agent/firms";
 import { addPermit, submitDelivery } from "./agent/service";
@@ -296,6 +301,27 @@ describe("admin settings and changes", () => {
     expect(delivery.juvenileRate).toBe(2800);
   });
 
+  it("keeps adult and total amounts when the juvenile fee changes", async () => {
+    const cases = [
+      { count: 1, adult: 3000, juvenile: 3000, adultPhrase: "three thousand dollars ($3,000.00)", totalPhrase: "three thousand dollars ($3,000.00)" },
+      { count: 3, adult: 1000, juvenile: 3000, adultPhrase: "one thousand dollars ($1,000.00)", totalPhrase: "three thousand dollars ($3,000.00)" },
+      { count: 5, adult: 600, juvenile: 3000, adultPhrase: "six hundred dollars ($600.00)", totalPhrase: "three thousand dollars ($3,000.00)" },
+      { count: 1, adult: 3000, juvenile: 3500, adultPhrase: "three thousand dollars ($3,000.00)", totalPhrase: "three thousand dollars ($3,000.00)" },
+      { count: 1, adult: 3000, juvenile: 2500, adultPhrase: "three thousand dollars ($3,000.00)", totalPhrase: "three thousand dollars ($3,000.00)" },
+    ];
+    for (const row of cases) {
+      const engagement = await seedEngagement({
+        intake: { ...intake, tortoiseCount: row.count, perGtRate: row.adult, juvenileRate: row.juvenile },
+      });
+      const text = extractDocxPlainText((await generatePopulatedAgreement(engagement)).bytes);
+      expect(text).toContain(row.adultPhrase);
+      expect(text).toContain(row.totalPhrase);
+      expect(text).toContain(`$${row.juvenile.toLocaleString("en-US")} for each Juvenile`);
+      expect(text).not.toContain("three thousand dollars ($2,500.00)");
+      expect(text).not.toContain("three thousand dollars ($3,500.00)");
+    }
+  });
+
   it("writes override adult and juvenile rates into the Word agreement body", async () => {
     const engagement = await seedEngagement({
       intake: { ...intake, perGtRate: 5500, juvenileRate: 2500, tortoiseCount: 10 },
@@ -307,6 +333,37 @@ describe("admin settings and changes", () => {
     expect(text).not.toContain("six thousand dollars ($6,000.00)");
     expect(text).not.toContain("$3,000");
     expect(text).toContain("fifty-five thousand dollars ($55,000.00)");
+  });
+
+  it("keeps an approved rate when a DocuSign send finishes from a stale copy", async () => {
+    const engagement = await seedEngagement();
+    const stale = { ...engagement };
+    await applyEngagementRates(engagement.id, { adultRate: 5400, juvenileRate: 2700 }, "proposal");
+    const sent = applyDocuSignSent(stale, "env-race-rate", "sent", "stub");
+    await updateEngagement(engagement.id, (current) => ({
+      ...current,
+      docusign: sent.docusign,
+    }));
+    const after = await getEngagement(engagement.id);
+    expect(after?.intake.perGtRate).toBe(5400);
+    expect(after?.intake.juvenileRate).toBe(2700);
+    expect(after?.docusign.envelopeId).toBe("env-race-rate");
+    const text = extractDocxPlainText((await generatePopulatedAgreement(after!)).bytes);
+    expect(text).toContain("five thousand four hundred dollars ($5,400.00)");
+    expect(text).not.toContain("six thousand dollars ($6,000.00)");
+  });
+
+  it("does not unlock a sent deal when a stale rate write races the envelope save", async () => {
+    const engagement = await seedEngagement();
+    const stale = { ...engagement };
+    const sent = applyDocuSignSent(engagement, "env-race-lock", "sent", "stub");
+    await saveEngagementRecord(sent);
+    await expect(
+      applyEngagementRates(stale.id, { adultRate: 5100, juvenileRate: 2600 }, "proposal"),
+    ).rejects.toThrow(AMENDMENT_NEEDED);
+    const after = await getEngagement(engagement.id);
+    expect(after?.docusign.envelopeId).toBe("env-race-lock");
+    expect(after?.intake.perGtRate).toBe(6000);
   });
 
   it("locks rates and terms after DocuSign is sent", async () => {
@@ -517,7 +574,14 @@ describe("admin settings and changes", () => {
 
   it("validates notification emails and keeps the default mailbox", async () => {
     expect(parseNotifyEmailList("not-an-email").invalid).toEqual(["not-an-email"]);
+    expect(parseNotifyEmailList("bad\u0000@example.test").invalid.length).toBe(1);
+    expect(parseNotifyEmailList("ops@example.com").emails).toEqual(["ops@example.com"]);
     await expect(saveNotificationEmailSetting("bad-address")).rejects.toThrow(/not valid/);
+    await expect(
+      saveNotificationEmailSetting(
+        Array.from({ length: 11 }, (_, index) => `person${index}@example.test`).join("\n"),
+      ),
+    ).rejects.toThrow(/10/);
     await saveNotificationEmailSetting("vpittman@beachparkcap.com\nmadeup@example.test");
     expect(await loadNotificationEmails()).toEqual([
       "vpittman@beachparkcap.com",
@@ -527,6 +591,28 @@ describe("admin settings and changes", () => {
       "vpittman@beachparkcap.com",
       "madeup@example.test",
     ]);
+  });
+
+  it("rejects an old admin cookie while oversight is on and logout bumps the version", async () => {
+    resetSecurityStateForTests();
+    process.env.ADMIN_OVERSIGHT_ENABLED = "false";
+    const oldCookie = await createAdminSession();
+    expect(oldCookie.split(".")).toHaveLength(3);
+    process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    expect(await verifyAdminSession(oldCookie)).toBe(false);
+    const before = await currentAdminSessionVersion();
+    cookieJar.set(ADMIN_COOKIE, oldCookie);
+    await expect(logoutAdmin()).rejects.toThrow(/redirect:\/admin\/login/);
+    expect(await currentAdminSessionVersion()).toBe(before + 1);
+    expect(await verifyAdminSession(oldCookie)).toBe(false);
+  });
+
+  it("rejects rates above the per-tortoise limit", async () => {
+    await expect(saveDefaultRateSettings({ adultRate: 100_001, juvenileRate: 3000 })).rejects.toThrow(/100,000/);
+    const engagement = await seedEngagement();
+    await expect(
+      editEngagementDetails(engagement.id, { ...intake, adultRate: 100_001, juvenileRate: 3000 }),
+    ).rejects.toThrow(/100,000/);
   });
 
   it("signs out one admin session and everywhere else", async () => {
@@ -568,6 +654,33 @@ describe("admin settings and changes", () => {
     expect(await resolveNewEngagementRecipients()).toEqual(["vpittman@beachparkcap.com"]);
     const token = await createAdminSession();
     expect(token.split(".")).toHaveLength(3);
+    const parsed = intakeSchema.safeParse({
+      buyerLegalName: intake.buyerLegalName,
+      buyerAttention: intake.buyerAttention,
+      buyerTitle: intake.buyerTitle,
+      buyerEmail: intake.buyerEmail,
+      buyerStreet: intake.buyerStreet,
+      buyerCity: intake.buyerCity,
+      buyerState: intake.buyerState,
+      buyerPostalCode: intake.buyerPostalCode,
+      buyerPhone: intake.buyerPhone,
+      tortoiseCount: String(intake.tortoiseCount),
+      relocationCounty: intake.relocationCounty,
+      authorizedAgentName: intake.authorizedAgentName,
+      authorizedAgentCompany: intake.authorizedAgentCompany,
+      donorCompanyAffiliation: intake.donorCompanyAffiliation,
+      donorSiteName: intake.donorSiteName,
+      donorSiteDescription: intake.donorSiteDescription,
+      buyerWitnessName: intake.buyerWitnessName,
+      buyerWitnessEmail: intake.buyerWitnessEmail,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(publicIntakeFields(parsed.data)).not.toHaveProperty("juvenileRate");
+    }
+    const source = readFileSync("app/actions/engagements.ts", "utf8");
+    expect(source).toContain("if (!adminOversightEnabled())");
+    expect(source).toContain("return createEngagementRecord(publicIntakeFields(parsed.data));");
     await signIn();
     await expect(AdminSettingsPage()).rejects.toThrow(/notFound/);
     await expect(AdminSessionsPage()).rejects.toThrow(/notFound/);
