@@ -30,7 +30,10 @@ export default async function AdminPaymentsPage({
   const totals = paymentTotals(snapshots);
   const engagements = await listEngagements();
   const byId = new Map(engagements.map((row) => [row.id, row]));
-  const deliveries = qboSetupEnabled() ? await (await getAgentStore()).listAllDeliveries() : [];
+  const agentStore = qboSetupEnabled() ? await getAgentStore() : null;
+  const qboConnection = agentStore ? await agentStore.getQboConnection() : null;
+  const qboConnected = qboConnection?.status === "connected";
+  const deliveries = agentStore ? await agentStore.listAllDeliveries() : [];
   const deliveryById = new Map(deliveries.map((row) => [row.id, row]));
   const filter = (status ?? "open") as PaymentStatus | "all" | "open";
   const query = (q ?? "").trim().toLowerCase();
@@ -63,6 +66,16 @@ export default async function AdminPaymentsPage({
           {refresh.lastError ? ` Last try did not finish: ${refresh.lastError}` : ""}
         </p>
         <AdminNav current="/admin/payments" />
+        {!qboConnected ? (
+          <p className="mt-4 rounded-[12px] border border-line bg-white px-4 py-3 text-sm text-muted">
+            QuickBooks not connected. Deliveries still record normally; invoice creation and payment
+            sync stay paused until{" "}
+            <Link className="text-forest underline" href="/admin/quickbooks">
+              QuickBooks is connected
+            </Link>
+            .
+          </p>
+        ) : null}
         <dl className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Stat label="Outstanding" value={formatUsdAmount(totals.outstanding)} />
           <Stat label="1–30 days late" value={formatUsdAmount(totals.overdue1to30)} />

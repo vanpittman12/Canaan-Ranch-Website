@@ -49,6 +49,16 @@ export async function AdminOverview() {
 
         <section className="mt-8">
           <h2 className="type-h2 text-forest">Payments</h2>
+          {!data.qboConnected ? (
+            <p className="mt-3 rounded-[12px] border border-line bg-white px-4 py-3 text-sm text-muted">
+              QuickBooks not connected. Deliveries still record normally; invoice creation and
+              payment sync stay paused until{" "}
+              <Link className="text-forest underline" href="/admin/quickbooks">
+                QuickBooks is connected
+              </Link>
+              .
+            </p>
+          ) : null}
           <p className="mt-2 text-sm text-muted">
             QuickBooks stays the record of payments. This page only reads them.
             {refresh.lastSuccessAt

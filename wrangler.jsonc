@@ -31,12 +31,12 @@
     "CANAAN_WITNESS_EMAIL": "vpittman@bourne-partners.com",
     // TEMP Van test — remove when done
     "CANAAN_BUYER_WITNESS_EMAIL": "vanpittman12@yahoo.com",
-    "QBO_SETUP_ENABLED": "false",
-    "AGENT_PORTAL_ENABLED": "false",
-    "FWC_MATCH_ENABLED": "false",
-    "FIRMS_ENABLED": "false",
-    "ADMIN_OVERSIGHT_ENABLED": "false",
-    "RECIPIENT_RECORDS_ENABLED": "false",
+    "QBO_SETUP_ENABLED": "true",
+    "AGENT_PORTAL_ENABLED": "true",
+    "FWC_MATCH_ENABLED": "true",
+    "FIRMS_ENABLED": "true",
+    "ADMIN_OVERSIGHT_ENABLED": "true",
+    "RECIPIENT_RECORDS_ENABLED": "true",
     "QBO_ENVIRONMENT": "production"
   },
   "services": [

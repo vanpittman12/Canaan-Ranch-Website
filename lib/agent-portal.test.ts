@@ -87,12 +87,17 @@ describe("agent portal and QuickBooks invoices", () => {
     resetAgentStoreForTests();
   });
 
-  it("keeps both production switches off in wrangler.jsonc", () => {
+  it("configures production switches safely in wrangler.jsonc", () => {
     const wrangler = readFileSync("wrangler.jsonc", "utf8");
-    expect(wrangler).toContain('"QBO_SETUP_ENABLED": "false"');
-    expect(wrangler).toContain('"AGENT_PORTAL_ENABLED": "false"');
-    expect(wrangler).toContain('"FWC_MATCH_ENABLED": "false"');
-    expect(wrangler).toContain('"FIRMS_ENABLED": "false"');
+    const prodSection = wrangler.slice(0, wrangler.indexOf('"env": {'));
+    expect(prodSection).toContain('"QBO_SETUP_ENABLED": "true"');
+    expect(prodSection).toContain('"AGENT_PORTAL_ENABLED": "true"');
+    expect(prodSection).toContain('"FWC_MATCH_ENABLED": "true"');
+    expect(prodSection).toContain('"FIRMS_ENABLED": "true"');
+    expect(prodSection).toContain('"ADMIN_OVERSIGHT_ENABLED": "true"');
+    expect(prodSection).toContain('"RECIPIENT_RECORDS_ENABLED": "true"');
+    expect(prodSection).toContain('"QBO_ENVIRONMENT": "production"');
+    expect(prodSection).not.toContain("AGENT_DEV_SHOW_LINK");
     expect(wrangler).toContain('"preview_urls": false');
     expect(wrangler).toContain("canaan-preserve-preview");
   });
