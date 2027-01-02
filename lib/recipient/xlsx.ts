@@ -36,6 +36,7 @@ export function escapeFormula(value: string) {
 }
 
 export const MAX_XLSX_COLUMNS = 16384; // XFD
+export const MIN_IMPORT_COLUMNS = 14;
 export const MAX_IMPORT_COLUMNS = 64;
 export const MAX_XLSX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 5000;
@@ -303,7 +304,7 @@ export function readXlsx(bytes: Uint8Array): ReadSheet[] {
         headerWidth = width;
       }
     }
-    const columnCap = headerWidth > 0 ? Math.min(headerWidth, MAX_IMPORT_COLUMNS) : MAX_IMPORT_COLUMNS;
+    const columnCap = Math.min(MAX_IMPORT_COLUMNS, Math.max(headerWidth, MIN_IMPORT_COLUMNS));
     const rows: Array<Array<string | number | null>> = [];
     let storedCells = 0;
     for (const rowXml of rowXmls) {

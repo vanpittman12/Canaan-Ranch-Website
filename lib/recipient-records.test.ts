@@ -889,6 +889,51 @@ describe("recipient-site records", () => {
     expect(heapGrowth).toBeLessThan(80 * 1024 * 1024);
   });
 
+  it("keeps later tortoise-log columns when the first rows have no header", async () => {
+    const rows = [];
+    for (let index = 0; index < 21; index += 1) {
+      rows.push(
+        `<row r="${index + 1}"><c r="A${index + 1}" t="inlineStr"><is><t>2026-02-01</t></is></c><c r="B${index + 1}" t="inlineStr"><is><t>EARLY-${index}</t></is></c><c r="C${index + 1}" t="inlineStr"><is><t>Male</t></is></c></row>`,
+      );
+    }
+    rows.push(
+      `<row r="22"><c r="A22" t="inlineStr"><is><t>2026-03-01</t></is></c><c r="B22" t="inlineStr"><is><t>LATE-1</t></is></c><c r="C22" t="inlineStr"><is><t>Female</t></is></c><c r="D22" t="inlineStr"><is><t>210</t></is></c><c r="E22" t="inlineStr"><is><t>1800</t></is></c><c r="F22" t="inlineStr"><is><t>Good</t></is></c><c r="G22" t="inlineStr"><is><t>2026-03-15</t></is></c><c r="H22" t="inlineStr"><is><t>Notch</t></is></c><c r="I22" t="inlineStr"><is><t>Alex</t></is></c><c r="J22" t="inlineStr"><is><t>Blair</t></is></c><c r="K22" t="inlineStr"><is><t>Y</t></is></c><c r="L22" t="inlineStr"><is><t>Pen 4</t></is></c></row>`,
+    );
+    const bytes = zipSync({
+      "xl/workbook.xml": strToU8(
+        `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Log" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<?xml version="1.0"?><worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+      ),
+    });
+    const sheets = readXlsx(bytes);
+    expect(sheets[0]?.rows[21]).toEqual([
+      "2026-03-01",
+      "LATE-1",
+      "Female",
+      "210",
+      "1800",
+      "Good",
+      "2026-03-15",
+      "Notch",
+      "Alex",
+      "Blair",
+      "Y",
+      "Pen 4",
+    ]);
+    const preview = parseXlsxBytes(bytes);
+    const later = preview.find((row) => row.tortoiseId === "LATE-1");
+    expect(later?.sizeMm).toBe("210");
+    expect(later?.weightG).toBe("1800");
+    expect(later?.health).toBe("Good");
+    expect(later?.releaseDate).toBe("2026-03-15");
+    expect(later?.onTable).toBe("Pen 4");
+  });
+
   it("does not keep a project in a date filter only because of a voided transfer", async () => {
     const setup = await twoFirms();
     const delivery = await submitDelivery({
