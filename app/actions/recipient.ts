@@ -6,7 +6,13 @@ import { notFound, redirect } from "next/navigation";
 import { requireAdmin } from "@/app/actions/admin";
 import { requireAgent } from "@/app/actions/agent";
 import { recipientRecordsEnabled } from "@/lib/feature-flags";
-import { parseTabularText, parseXlsxBytes, type ImportPreviewRow } from "@/lib/recipient/import";
+import {
+  MAX_UPLOAD_BYTES,
+  parseTabularText,
+  parseXlsxBytes,
+  recheckPreviewRows,
+  type ImportPreviewRow,
+} from "@/lib/recipient/import";
 import {
   RecipientError,
   deleteTortoiseRow,
@@ -173,10 +179,39 @@ async function actorPermitCheck(permitId: string) {
 async function previewFromForm(formData: FormData) {
   const file = formData.get("file");
   if (file instanceof File && file.size > 0) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    return parseXlsxBytes(bytes);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new RecipientError("Choose a file that is 2 MB or smaller.");
+    }
+    const name = file.name.toLowerCase();
+    if (name.endsWith(".csv") || file.type === "text/csv") {
+      return parseTabularText(await file.text());
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return parseXlsxBytes(bytes);
+    } catch (error) {
+      throw new RecipientError(error instanceof Error ? error.message : "This file is not a readable spreadsheet.");
+    }
   }
-  return parseTabularText(String(formData.get("paste") ?? ""));
+  try {
+    return parseTabularText(String(formData.get("paste") ?? ""));
+  } catch (error) {
+    throw new RecipientError(error instanceof Error ? error.message : "Unable to read those rows.");
+  }
+}
+
+function previewFromSavedJson(raw: string) {
+  let parsed: ImportPreviewRow[];
+  try {
+    parsed = JSON.parse(raw) as ImportPreviewRow[];
+  } catch {
+    throw new RecipientError("The preview could not be read. Preview the rows again.");
+  }
+  try {
+    return recheckPreviewRows(parsed);
+  } catch (error) {
+    throw new RecipientError(error instanceof Error ? error.message : "The preview could not be read. Preview the rows again.");
+  }
 }
 
 export async function saveAdminImport(
@@ -186,7 +221,7 @@ export async function saveAdminImport(
 ): Promise<RecipientActionState> {
   try {
     const actor = await adminActor();
-    const preview = JSON.parse(String(formData.get("preview") ?? "[]")) as ImportPreviewRow[];
+    const preview = previewFromSavedJson(String(formData.get("preview") ?? "[]"));
     await saveTortoiseRows({ actor, permitId, rows: preview });
     revalidatePermit(permitId);
     return { message: `Saved ${preview.length} tortoise row${preview.length === 1 ? "" : "s"}.` };
@@ -202,7 +237,7 @@ export async function saveFirmImport(
 ): Promise<RecipientActionState> {
   try {
     const actor = await firmActor();
-    const preview = JSON.parse(String(formData.get("preview") ?? "[]")) as ImportPreviewRow[];
+    const preview = previewFromSavedJson(String(formData.get("preview") ?? "[]"));
     await saveTortoiseRows({ actor, permitId, rows: preview });
     revalidatePermit(permitId);
     return { message: `Saved ${preview.length} tortoise row${preview.length === 1 ? "" : "s"}.` };

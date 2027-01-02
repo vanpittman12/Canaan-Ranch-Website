@@ -1,6 +1,8 @@
 import { isRealCalendarDate } from "../agent/dates";
 import { TORTOISE_SEXES, type TortoiseSex } from "./types";
-import { parseDateCell, readXlsx } from "./xlsx";
+import { MAX_IMPORT_ROWS, parseDateCell, readXlsx, XlsxReadError } from "./xlsx";
+
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
 export type ImportDraftRow = {
   dateReceived: string;
@@ -188,11 +190,20 @@ export function parseTabularText(text: string): ImportPreviewRow[] {
   const header = looksLikeHeader(first);
   const headerMap = header ? mapHeader(first) : undefined;
   const start = header ? 1 : 0;
-  return lines.slice(start).map((line, index) => validateDraftRow(rowFromCells(splitLine(line, delimiter), headerMap), start + index + 1));
+  const dataLines = lines.slice(start);
+  if (dataLines.length > MAX_IMPORT_ROWS) {
+    throw new Error("This import has more than 5,000 rows.");
+  }
+  return dataLines.map((line, index) => validateDraftRow(rowFromCells(splitLine(line, delimiter), headerMap), start + index + 1));
 }
 
 export function parseXlsxBytes(bytes: Uint8Array): ImportPreviewRow[] {
-  const sheets = readXlsx(bytes);
+  let sheets;
+  try {
+    sheets = readXlsx(bytes);
+  } catch (error) {
+    throw new Error(error instanceof XlsxReadError ? error.message : "This file is not a readable spreadsheet.");
+  }
   const sheet = sheets[0];
   if (!sheet) {
     return [];
@@ -205,7 +216,11 @@ export function parseXlsxBytes(bytes: Uint8Array): ImportPreviewRow[] {
   const header = looksLikeHeader(first);
   const headerMap = header ? mapHeader(first) : undefined;
   const start = header ? 1 : 0;
-  return rows.slice(start).map((row, index) => {
+  const dataRows = rows.slice(start);
+  if (dataRows.length > MAX_IMPORT_ROWS) {
+    throw new Error("This import has more than 5,000 rows.");
+  }
+  return dataRows.map((row, index) => {
     const cells = row.map((cell) => {
       if (cell == null) {
         return "";
@@ -221,4 +236,32 @@ export function parseXlsxBytes(bytes: Uint8Array): ImportPreviewRow[] {
 
 export function parsedSex(value: string): TortoiseSex {
   return (TORTOISE_SEXES.find((item) => item.toLowerCase() === value.trim().toLowerCase()) ?? "Unknown") as TortoiseSex;
+}
+
+export function recheckPreviewRows(rows: ImportPreviewRow[]): ImportPreviewRow[] {
+  if (!Array.isArray(rows)) {
+    throw new Error("The preview could not be read. Preview the rows again.");
+  }
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw new Error("This import has more than 5,000 rows.");
+  }
+  return rows.map((row, index) =>
+    validateDraftRow(
+      {
+        dateReceived: String(row?.dateReceived ?? ""),
+        tortoiseId: String(row?.tortoiseId ?? ""),
+        sex: String(row?.sex ?? ""),
+        sizeMm: String(row?.sizeMm ?? ""),
+        weightG: String(row?.weightG ?? ""),
+        health: String(row?.health ?? ""),
+        releaseDate: String(row?.releaseDate ?? ""),
+        markingType: String(row?.markingType ?? ""),
+        markedBy: String(row?.markedBy ?? ""),
+        releasedBy: String(row?.releasedBy ?? ""),
+        onMap: String(row?.onMap ?? ""),
+        onTable: String(row?.onTable ?? ""),
+      },
+      Number(row?.line) || index + 1,
+    ),
+  );
 }

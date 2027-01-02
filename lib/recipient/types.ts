@@ -73,6 +73,8 @@ export type TransferRecord = {
   noTransferred: number;
   noAccepted: number;
   healthNotes: string | null;
+  voided: boolean;
+  resignNeeded: boolean;
   createdAt: string;
   updatedAt: string;
   updatedBy: string | null;
@@ -163,7 +165,8 @@ export type EndowmentPermitView = {
   firmId: string | null;
   firmName: string | null;
   tortoiseCount: number;
-  source: "log" | "delivery" | "none";
+  source: "log" | "delivery" | "mixed" | "none";
+  overpaid: boolean;
   owedCents: number;
   depositedCents: number;
   outstandingCents: number;

@@ -278,6 +278,9 @@ export async function saveTortoiseRows(input: {
   rows: ImportPreviewRow[];
   store?: RecipientStore;
 }) {
+  if (input.rows.length > 5000) {
+    throw new RecipientError("This import has more than 5,000 rows.");
+  }
   const bad = input.rows.filter((row) => row.errors.length > 0);
   if (bad.length > 0) {
     throw new RecipientError("Fix the highlighted rows before saving.");
@@ -333,11 +336,21 @@ export async function createTransferForDelivery(delivery: DeliveryRecord, store?
     noTransferred: count,
     noAccepted: count,
     healthNotes: delivery.note,
+    voided: delivery.status === "voided",
+    resignNeeded: false,
     createdAt: now,
     updatedAt: now,
     updatedBy: delivery.submittedByName,
   };
-  await db.saveTransfer(row);
+  try {
+    await db.saveTransfer(row);
+  } catch {
+    const again = await db.getTransferByDelivery(delivery.id);
+    if (again) {
+      return again;
+    }
+    throw new RecipientError("Unable to create the transfer record.");
+  }
   await db.addTransferAudit({
     id: crypto.randomUUID(),
     recordId: row.id,
@@ -359,10 +372,87 @@ export async function ensureTransfersForPermit(permitId: string, store?: Recipie
   const agents = await getAgentStore();
   const deliveries = await agents.listDeliveriesForPermit(permitId);
   for (const delivery of deliveries) {
-    if (delivery.status !== "voided") {
-      await createTransferForDelivery(delivery, store);
+    await createTransferForDelivery(delivery, store);
+    if (delivery.status === "voided") {
+      await markTransferVoided(delivery, store);
     }
   }
+}
+
+export async function syncTransferForDelivery(delivery: DeliveryRecord, store?: RecipientStore) {
+  if (!recipientRecordsEnabled()) {
+    return null;
+  }
+  const db = store ?? (await getRecipientStore());
+  const current = (await db.getTransferByDelivery(delivery.id)) ?? (await createTransferForDelivery(delivery, db));
+  if (!current) {
+    return null;
+  }
+  const count = delivery.adults + delivery.juveniles;
+  const countsChanged = current.noTransferred !== count || current.noAccepted !== count;
+  const dateChanged = current.transferDate !== delivery.deliveryDate;
+  if (!countsChanged && !dateChanged && current.voided === (delivery.status === "voided")) {
+    return current;
+  }
+  const now = new Date().toISOString();
+  const signed = Boolean(current.signatureName);
+  const next: TransferRecord = {
+    ...current,
+    transferDate: delivery.deliveryDate,
+    noTransferred: count,
+    noAccepted: count,
+    resignNeeded: current.resignNeeded || (signed && countsChanged),
+    voided: delivery.status === "voided" ? true : current.voided,
+    updatedAt: now,
+    updatedBy: "Canaan Preserve",
+  };
+  await db.saveTransfer(next);
+  await db.addTransferAudit({
+    id: crypto.randomUUID(),
+    recordId: next.id,
+    permitId: next.permitId,
+    action: delivery.status === "voided" ? "void" : "delivery_correction",
+    actor: "Canaan Preserve",
+    at: now,
+    beforeJson: JSON.stringify(current),
+    afterJson: JSON.stringify(next),
+  });
+  await refreshPermitAccruals(delivery.permitId, db);
+  return next;
+}
+
+export async function markTransferVoided(delivery: DeliveryRecord, store?: RecipientStore) {
+  if (!recipientRecordsEnabled()) {
+    return null;
+  }
+  const db = store ?? (await getRecipientStore());
+  const current = (await db.getTransferByDelivery(delivery.id)) ?? (await createTransferForDelivery(delivery, db));
+  if (!current || current.voided) {
+    if (current?.voided) {
+      await refreshPermitAccruals(delivery.permitId, db);
+    }
+    return current;
+  }
+  const now = new Date().toISOString();
+  const next: TransferRecord = {
+    ...current,
+    voided: true,
+    updatedAt: now,
+    updatedBy: "Canaan Preserve",
+  };
+  await db.saveTransfer(next);
+  await db.addTransferAudit({
+    id: crypto.randomUUID(),
+    recordId: next.id,
+    permitId: next.permitId,
+    action: "void",
+    actor: "Canaan Preserve",
+    at: now,
+    beforeJson: JSON.stringify(current),
+    afterJson: JSON.stringify(next),
+  });
+  await refreshPermitAccruals(delivery.permitId, db);
+  return next;
 }
 
 export async function saveTransferRecord(input: {
@@ -388,6 +478,9 @@ export async function saveTransferRecord(input: {
     throw new RecipientError("Not found.");
   }
   await requireRecipientPermitAccess(input.actor, current.permitId);
+  if (current.voided) {
+    throw new RecipientError("This transfer record is voided.");
+  }
   if (!isRealCalendarDate(input.transferDate)) {
     throw new RecipientError("Enter a valid transfer date.");
   }
@@ -409,6 +502,7 @@ export async function saveTransferRecord(input: {
     signatureDate,
     signatureStampedBy: signatureName ? input.actor.label : current.signatureStampedBy,
     signatureStampedAt: signatureName ? now : current.signatureStampedAt,
+    resignNeeded: signatureName ? false : current.resignNeeded,
     noTransferred: optionalInt(input.noTransferred, "No. transferred") ?? current.noTransferred,
     noAccepted: optionalInt(input.noAccepted, "No. accepted") ?? current.noAccepted,
     healthNotes: optionalText(input.healthNotes),
@@ -570,11 +664,12 @@ export async function saveProjectSummary(input: {
 }
 
 /**
- * Endowment accrual rule, chosen to avoid double counting:
- * If a permit has one or more tortoise-log rows, owed amount comes only from
- * those rows (one tortoise each). If the log is empty, owed amount comes from
- * accepted delivery counts (adults + juveniles) on non-voided deliveries.
- * Each tortoise keeps the rate in effect on its received date.
+ * Endowment accrual rule:
+ * Owed count is max(log rows, accepted non-voided delivered count).
+ * Logged tortoises use the rate on Date Received. Delivered tortoises not yet
+ * logged use the rate on the delivery date. As log rows fill in, they replace
+ * delivery units one for one, so the covered count never drops. If the log has
+ * more rows than deliveries, count the log rows.
  */
 export async function refreshPermitAccruals(permitId: string, store?: RecipientStore) {
   if (!recipientRecordsEnabled()) {
@@ -589,48 +684,52 @@ export async function refreshPermitAccruals(permitId: string, store?: RecipientS
   const existing = await db.listAccruals(permitId);
   const snapshot = new Map(existing.map((row) => [`${row.source}:${row.sourceId}`, row]));
   const logs = await db.listLog(permitId);
+  const deliveries = (await agents.listDeliveriesForPermit(permitId))
+    .filter((row) => row.status !== "voided")
+    .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || a.id.localeCompare(b.id));
+  const delivered = deliveries.reduce((sum, row) => sum + row.adults + row.juveniles, 0);
   const now = new Date().toISOString();
   const next = [];
-  if (logs.length > 0) {
-    for (const log of logs) {
-      const prior = snapshot.get(`log:${log.id}`);
-      const rateCents =
-        prior && prior.receivedDate === log.dateReceived ? prior.rateCents : await rateOnDate(log.dateReceived, db);
-      next.push({
-        id: prior?.id ?? crypto.randomUUID(),
-        permitId,
-        engagementId: permit.engagementId,
-        source: "log" as const,
-        sourceId: log.id,
-        receivedDate: log.dateReceived,
-        tortoiseCount: 1,
-        rateCents,
-        amountCents: rateCents,
-        createdAt: prior?.createdAt ?? now,
-      });
+  for (const log of logs) {
+    const prior = snapshot.get(`log:${log.id}`);
+    const rateCents =
+      prior && prior.receivedDate === log.dateReceived ? prior.rateCents : await rateOnDate(log.dateReceived, db);
+    next.push({
+      id: prior?.id ?? crypto.randomUUID(),
+      permitId,
+      engagementId: permit.engagementId,
+      source: "log" as const,
+      sourceId: log.id,
+      receivedDate: log.dateReceived,
+      tortoiseCount: 1,
+      rateCents,
+      amountCents: rateCents,
+      createdAt: prior?.createdAt ?? now,
+    });
+  }
+  let remaining = Math.max(0, delivered - logs.length);
+  for (const delivery of deliveries) {
+    if (remaining <= 0) {
+      break;
     }
-  } else {
-    const deliveries = (await agents.listDeliveriesForPermit(permitId)).filter((row) => row.status !== "voided");
-    for (const delivery of deliveries) {
-      const count = delivery.adults + delivery.juveniles;
-      const prior = snapshot.get(`delivery:${delivery.id}`);
-      const rateCents =
-        prior && prior.receivedDate === delivery.deliveryDate && prior.tortoiseCount === count
-          ? prior.rateCents
-          : await rateOnDate(delivery.deliveryDate, db);
-      next.push({
-        id: prior?.id ?? crypto.randomUUID(),
-        permitId,
-        engagementId: permit.engagementId,
-        source: "delivery" as const,
-        sourceId: delivery.id,
-        receivedDate: delivery.deliveryDate,
-        tortoiseCount: count,
-        rateCents,
-        amountCents: rateCents * count,
-        createdAt: prior?.createdAt ?? now,
-      });
-    }
+    const available = delivery.adults + delivery.juveniles;
+    const count = Math.min(available, remaining);
+    remaining -= count;
+    const prior = snapshot.get(`delivery:${delivery.id}`);
+    const rateCents =
+      prior && prior.receivedDate === delivery.deliveryDate ? prior.rateCents : await rateOnDate(delivery.deliveryDate, db);
+    next.push({
+      id: prior?.id ?? crypto.randomUUID(),
+      permitId,
+      engagementId: permit.engagementId,
+      source: "delivery" as const,
+      sourceId: delivery.id,
+      receivedDate: delivery.deliveryDate,
+      tortoiseCount: count,
+      rateCents,
+      amountCents: rateCents * count,
+      createdAt: prior?.createdAt ?? now,
+    });
   }
   await db.replacePermitAccruals(permitId, next);
 }
@@ -692,12 +791,16 @@ export async function loadPermitEndowment(permitId: string, store?: RecipientSto
     firmId,
     firmName: firm?.name ?? null,
     tortoiseCount: accruals.reduce((sum, row) => sum + row.tortoiseCount, 0),
-    source: accruals[0]?.source ?? "none",
+    source:
+      accruals.some((row) => row.source === "log") && accruals.some((row) => row.source === "delivery")
+        ? "mixed"
+        : (accruals[0]?.source ?? "none"),
     owedCents,
     depositedCents,
     outstandingCents,
     overdueCount,
     overdue: overdueCount > 0,
+    overpaid: depositedCents > owedCents,
     paymentDate: outstandingCents === 0 && depositedCents > 0 ? covering[covering.length - 1] ?? null : null,
   };
 }
@@ -754,6 +857,10 @@ export async function recordEndowmentDeposit(input: {
   const allocations = input.allocations
     .map((row) => ({ permitId: row.permitId, amountCents: row.amount.trim() ? moneyToCents(row.amount) : 0 }))
     .filter((row) => row.amountCents > 0);
+  const permitIds = allocations.map((row) => row.permitId);
+  if (new Set(permitIds).size !== permitIds.length) {
+    throw new RecipientError("Use each permit only once in a deposit.");
+  }
   if (allocations.length === 0) {
     throw new RecipientError("Allocate the deposit across one or more permits.");
   }

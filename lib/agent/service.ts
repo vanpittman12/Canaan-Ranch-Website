@@ -2224,11 +2224,14 @@ export async function correctDelivery(input: {
   try {
     const { recipientRecordsEnabled } = await import("../feature-flags");
     if (recipientRecordsEnabled()) {
-      const { refreshPermitAccruals } = await import("../recipient/service");
-      await refreshPermitAccruals(delivery.permitId);
+      const { syncTransferForDelivery } = await import("../recipient/service");
+      const current = await db.getDelivery(delivery.id);
+      if (current) {
+        await syncTransferForDelivery(current);
+      }
     }
   } catch (error) {
-    console.error("[recipient] endowment refresh after correction failed", error);
+    console.error("[recipient] transfer update after correction failed", error);
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }
@@ -2296,11 +2299,11 @@ export async function voidDelivery(input: {
   try {
     const { recipientRecordsEnabled } = await import("../feature-flags");
     if (recipientRecordsEnabled()) {
-      const { refreshPermitAccruals } = await import("../recipient/service");
-      await refreshPermitAccruals(delivery.permitId);
+      const { markTransferVoided } = await import("../recipient/service");
+      await markTransferVoided({ ...delivery, status: "voided" });
     }
   } catch (error) {
-    console.error("[recipient] endowment refresh after void failed", error);
+    console.error("[recipient] transfer void failed", error);
   }
   return (await db.getDelivery(delivery.id)) ?? next;
 }

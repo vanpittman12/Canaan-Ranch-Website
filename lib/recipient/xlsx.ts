@@ -29,10 +29,21 @@ export function dateFromExcelSerial(serial: number) {
 }
 
 export function escapeFormula(value: string) {
-  if (/^[=+\-@\t\r]/.test(value)) {
+  if (/^[=+\-@\t\r]/.test(value) || /^[ \t\r]+[=+\-@]/.test(value)) {
     return `'${value}`;
   }
   return value;
+}
+
+export const MAX_XLSX_COLUMNS = 16384; // XFD
+export const MAX_XLSX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
+export const MAX_IMPORT_ROWS = 5000;
+
+export class XlsxReadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "XlsxReadError";
+  }
 }
 
 export function sanitizeSheetName(name: string, used: Set<string>) {
@@ -77,10 +88,10 @@ function cellXml(row: number, col: number, value: XlsxCell) {
     return `<c r="${ref}" s="${DATE_STYLE}"><v>${excelSerial(value)}</v></c>`;
   }
   if (typeof value === "number" && Number.isFinite(value)) {
-    return `<c r="${ref}"><v>${value}</v></c>`;
+    return `<c r="${ref}" s="0"><v>${value}</v></c>`;
   }
   const text = escapeFormula(String(value));
-  return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(text)}</t></is></c>`;
+  return `<c r="${ref}" s="0" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(text)}</t></is></c>`;
 }
 
 function sheetXml(sheet: XlsxSheet) {
@@ -145,8 +156,9 @@ ${named
 <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
 <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
 <borders count="1"><border/></borders>
-<cellStyleXfs count="1"><xf/></cellStyleXfs>
-<cellXfs count="2"><xf/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`),
   };
   named.forEach((sheet, index) => {
@@ -174,12 +186,53 @@ function parseSharedStrings(xml: string) {
 }
 
 function colIndex(ref: string) {
-  const letters = ref.replace(/[0-9]/g, "");
+  const letters = ref.replace(/[0-9]/g, "").toUpperCase();
+  if (!letters || letters.length > 3) {
+    throw new XlsxReadError("This spreadsheet uses a column past XFD.");
+  }
   let n = 0;
   for (const char of letters) {
+    if (char < "A" || char > "Z") {
+      throw new XlsxReadError("This spreadsheet has a bad column reference.");
+    }
     n = n * 26 + (char.charCodeAt(0) - 64);
   }
-  return n - 1;
+  const index = n - 1;
+  if (index >= MAX_XLSX_COLUMNS) {
+    throw new XlsxReadError("This spreadsheet uses a column past XFD.");
+  }
+  return index;
+}
+
+function neededZipPart(name: string) {
+  return (
+    name === "xl/workbook.xml" ||
+    name === "xl/_rels/workbook.xml.rels" ||
+    name === "xl/sharedStrings.xml" ||
+    name === "xl/styles.xml" ||
+    /^xl\/worksheets\/[^/]+\.xml$/.test(name)
+  );
+}
+
+function inspectZip(bytes: Uint8Array) {
+  let total = 0;
+  try {
+    unzipSync(bytes, {
+      filter(file) {
+        total += file.originalSize || 0;
+        if (total > MAX_XLSX_UNCOMPRESSED_BYTES) {
+          throw new XlsxReadError("This spreadsheet is too large to open.");
+        }
+        return false;
+      },
+    });
+  } catch (error) {
+    if (error instanceof XlsxReadError) {
+      throw error;
+    }
+    throw new XlsxReadError("This file is not a readable spreadsheet.");
+  }
+  return total;
 }
 
 export type ReadSheet = {
@@ -189,7 +242,23 @@ export type ReadSheet = {
 };
 
 export function readXlsx(bytes: Uint8Array): ReadSheet[] {
-  const files = unzipSync(bytes);
+  inspectZip(bytes);
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(bytes, {
+      filter(file) {
+        return neededZipPart(file.name);
+      },
+    });
+  } catch (error) {
+    if (error instanceof XlsxReadError) {
+      throw error;
+    }
+    throw new XlsxReadError("This file is not a readable spreadsheet.");
+  }
+  if (!files["xl/workbook.xml"]) {
+    throw new XlsxReadError("This file is not a readable spreadsheet.");
+  }
   const workbook = strFromU8(files["xl/workbook.xml"] ?? new Uint8Array());
   const rels = strFromU8(files["xl/_rels/workbook.xml.rels"] ?? new Uint8Array());
   const shared = files["xl/sharedStrings.xml"]
@@ -224,6 +293,9 @@ export function readXlsx(bytes: Uint8Array): ReadSheet[] {
         const body = cellMatch[2];
         const ref = /r="([^"]+)"/.exec(attrs)?.[1] ?? "A1";
         const index = colIndex(ref);
+        if (index >= MAX_XLSX_COLUMNS) {
+          throw new XlsxReadError("This spreadsheet uses a column past XFD.");
+        }
         while (cells.length < index) {
           cells.push(null);
         }
@@ -248,8 +320,26 @@ export function readXlsx(bytes: Uint8Array): ReadSheet[] {
         }
       }
       rows.push(cells);
+      if (rows.length > MAX_IMPORT_ROWS + 1) {
+        throw new XlsxReadError("This spreadsheet has more than 5,000 rows.");
+      }
     }
-    sheets.push({ name, rows, merges });
+    const header = rows[0] ?? [];
+    let headerWidth = header.length;
+    while (headerWidth > 0 && (header[headerWidth - 1] == null || header[headerWidth - 1] === "")) {
+      headerWidth -= 1;
+    }
+    const trimmed = rows.map((row, rowIndex) => {
+      const next = row.slice(0, MAX_XLSX_COLUMNS);
+      if (rowIndex === 0) {
+        return next.slice(0, headerWidth);
+      }
+      while (next.length > headerWidth && (next[next.length - 1] == null || next[next.length - 1] === "")) {
+        next.pop();
+      }
+      return next;
+    });
+    sheets.push({ name, rows: trimmed, merges });
   }
   return sheets;
 }

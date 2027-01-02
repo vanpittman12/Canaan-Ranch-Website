@@ -55,8 +55,12 @@ export default async function AdminRecipientPermitPage({ params }: { params: Pro
             <p className="mt-3 text-sm text-muted">No deliveries have been recorded for this permit yet.</p>
           ) : (
             page.transfers.map((record) => (
-              <div key={record.id} className="mt-6 border-t border-line pt-4">
-                <h3 className="font-medium text-forest">Delivery {record.transferDate}</h3>
+              <div key={record.id} className={`mt-6 border-t border-line pt-4 ${record.voided ? "opacity-50" : ""}`}>
+                <h3 className="font-medium text-forest">
+                  Delivery {record.transferDate}
+                  {record.voided ? " · voided" : ""}
+                  {record.resignNeeded ? " · re-sign needed" : ""}
+                </h3>
                 <TransferRecordForm record={record} mode="admin" />
               </div>
             ))
@@ -69,6 +73,7 @@ export default async function AdminRecipientPermitPage({ params }: { params: Pro
             <p className="mt-2 text-sm">Owed: {formatUsdCents(page.endowment.owedCents)}</p>
             <p className="text-sm">Deposited: {formatUsdCents(page.endowment.depositedCents)}</p>
             <p className="text-sm">Outstanding: {formatUsdCents(page.endowment.outstandingCents)}</p>
+            {page.endowment.overpaid ? <p className="text-sm">Deposited more than owed.</p> : null}
           </section>
         ) : null}
         {page.logAudit.length > 0 ? (

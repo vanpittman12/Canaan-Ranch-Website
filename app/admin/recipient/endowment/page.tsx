@@ -32,9 +32,9 @@ export default async function AdminEndowmentPage() {
         <p className="mt-2 text-sm text-muted">
           Canaan Preserve sets aside {formatUsdCents(overview.settings.endowmentRateCents)} for each
           tortoise received. This is the site’s own trust obligation. It is not billed to the donor.
-          If a permit has tortoise-log rows, the amount owed uses those rows. If the log is still
-          empty, the amount owed uses accepted delivery counts so the same tortoise is not counted
-          twice.
+          The amount owed covers the larger of the tortoise-log count and the accepted delivery
+          count. Logged tortoises use the rate on the date received. Delivered tortoises not yet
+          logged use the rate on the delivery date. The same tortoise is not counted twice.
         </p>
         {overview.totals.overdueCount > 0 ? (
           <p className="mt-4 rounded-[12px] border border-terracotta bg-white px-4 py-3 text-sm text-terracotta">
@@ -48,6 +48,9 @@ export default async function AdminEndowmentPage() {
           <p className="mt-2 text-sm">Owed: {formatUsdCents(overview.totals.owedCents)}</p>
           <p className="text-sm">Deposited: {formatUsdCents(overview.totals.depositedCents)}</p>
           <p className="text-sm">Outstanding: {formatUsdCents(overview.totals.outstandingCents)}</p>
+          {overview.permits.some((row) => row.overpaid) ? (
+            <p className="text-sm">Deposited more than owed.</p>
+          ) : null}
           <a className="btn-secondary mt-4 inline-flex" href="/admin/recipient/endowment/csv">
             Download CSV
           </a>
@@ -74,7 +77,10 @@ export default async function AdminEndowmentPage() {
                   <td className="px-3 py-3">{formatUsdCents(row.owedCents)}</td>
                   <td className="px-3 py-3">{formatUsdCents(row.depositedCents)}</td>
                   <td className="px-3 py-3">{formatUsdCents(row.outstandingCents)}</td>
-                  <td className="px-3 py-3">{row.overdue ? `${row.overdueCount} unpaid too long` : "—"}</td>
+                  <td className="px-3 py-3">
+                    {row.overdue ? `${row.overdueCount} unpaid too long` : "—"}
+                    {row.overpaid ? " · deposited more than owed" : ""}
+                  </td>
                 </tr>
               ))}
             </tbody>

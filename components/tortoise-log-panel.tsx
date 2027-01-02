@@ -148,8 +148,20 @@ export function TortoiseLogPanel({
           <textarea className="field-control" name="paste" rows={5} />
         </label>
         <label className="block">
-          <span className="type-label">Or upload an .xlsx file</span>
-          <input className="field-control" type="file" name="file" accept=".xlsx,.csv,text/csv" />
+          <span className="type-label">Or upload an .xlsx or .csv file (2 MB max)</span>
+          <input
+            className="field-control"
+            type="file"
+            name="file"
+            accept=".xlsx,.csv,text/csv"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file && file.size > 2 * 1024 * 1024) {
+                event.target.value = "";
+                window.alert("Choose a file that is 2 MB or smaller.");
+              }
+            }}
+          />
         </label>
         {previewState.error ? <p className="text-sm text-terracotta">{previewState.error}</p> : null}
         <button className="btn-secondary" type="submit" disabled={previewPending}>

@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS transfer_records (
   no_transferred INTEGER NOT NULL,
   no_accepted INTEGER NOT NULL,
   health_notes TEXT,
+  voided INTEGER NOT NULL DEFAULT 0,
+  resign_needed INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   updated_by TEXT

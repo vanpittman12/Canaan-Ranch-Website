@@ -1,7 +1,7 @@
 import { getRecipientStore } from "./store";
 import { formatUsdCents, listRecipientProjects, refreshAllAccruals } from "./service";
 import type { ProjectSummaryView, TransferRecord, TortoiseLogRecord } from "./types";
-import { writeXlsx, type XlsxSheet } from "./xlsx";
+import { escapeFormula, sanitizeSheetName, writeXlsx, type XlsxSheet } from "./xlsx";
 
 export type ExportFilters = {
   from?: string | null;
@@ -64,7 +64,7 @@ export async function buildRecipientWorkbook(filters: ExportFilters = {}) {
     }
   }
 
-  const rateLabel = formatUsdCents(settings.endowmentRateCents);
+  const rateLabel = (settings.endowmentRateCents / 100).toFixed(2);
   const summaryRows: XlsxSheet["rows"] = [
     [
       "Consultant",
@@ -112,11 +112,13 @@ export async function buildRecipientWorkbook(filters: ExportFilters = {}) {
     ]);
   }
 
+  const usedNames = new Set<string>(["summary", "transfer"]);
   const sheets: XlsxSheet[] = [{ name: "Summary", rows: summaryRows }];
 
   for (const project of included) {
     const logs = (await store.listLog(project.permitId)).filter((row) => inRange(row.dateReceived, filters));
-    sheets.push(logSheet(project, logs));
+    const sheet = logSheet(project, logs);
+    sheets.push({ ...sheet, name: sanitizeSheetName(sheet.name, usedNames) });
   }
 
   const transferRows: XlsxSheet["rows"] = [
@@ -135,7 +137,9 @@ export async function buildRecipientWorkbook(filters: ExportFilters = {}) {
   ];
   const transfers: TransferRecord[] = [];
   for (const project of included) {
-    const rows = (await store.listTransfers(project.permitId)).filter((row) => inRange(row.transferDate, filters));
+    const rows = (await store.listTransfers(project.permitId)).filter(
+      (row) => !row.voided && inRange(row.transferDate, filters),
+    );
     transfers.push(...rows);
   }
   for (const row of transfers) {
@@ -252,6 +256,6 @@ export function endowmentCsv(rows: Array<{
 
 function csv(value: string) {
   const escaped = value.replace(/"/g, '""');
-  const safe = /^[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
+  const safe = /^[=+\-@\t\r]/.test(escaped) || /^[ \t\r]+[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
   return `"${safe}"`;
 }

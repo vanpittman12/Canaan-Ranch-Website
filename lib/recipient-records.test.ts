@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { strToU8, zipSync } from "fflate";
 
 const cookieJar = new Map<string, string>();
 vi.mock("server-only", () => ({}));
@@ -50,10 +51,18 @@ import { ADMIN_COOKIE, createAdminSession } from "./auth";
 import { addFirm, addFirmUser, assignEngagementFirm } from "./agent/firms";
 import { resetFirmStoreForTests } from "./agent/firm-store";
 import { resetAgentStoreForTests, getAgentStore } from "./agent/store";
-import { AGENT_COOKIE, addPermit, consumeLoginToken, requestAgentSignInLink, submitDelivery } from "./agent/service";
+import {
+  AGENT_COOKIE,
+  addPermit,
+  consumeLoginToken,
+  correctDelivery,
+  requestAgentSignInLink,
+  submitDelivery,
+  voidDelivery,
+} from "./agent/service";
 import { recipientRecordsEnabled } from "./feature-flags";
 import { countAdultsRelocated } from "./recipient/adults";
-import { parseTabularText, parseXlsxBytes } from "./recipient/import";
+import { parseTabularText, parseXlsxBytes, recheckPreviewRows } from "./recipient/import";
 import { buildRecipientWorkbook } from "./recipient/export";
 import {
   collectWarnings,
@@ -63,10 +72,12 @@ import {
   saveProjectSummary,
   saveRecipientSettings,
   saveTortoiseRow,
+  saveTransferRecord,
+  syncTransferForDelivery,
 } from "./recipient/service";
 import { resetRecipientStoreForTests, getRecipientStore } from "./recipient/store";
 import { RECIPIENT_RECORDS_SCHEMA } from "./recipient/schema";
-import { readXlsx, writeXlsx } from "./recipient/xlsx";
+import { escapeFormula, readXlsx, writeXlsx, XlsxReadError } from "./recipient/xlsx";
 import { resetQboMockState } from "./qbo/mock";
 import { encryptSecret } from "./qbo/crypto";
 import { resetStoreCache } from "./storage/resolve";
@@ -458,7 +469,7 @@ describe("recipient-site records", () => {
       "Hatchlings",
       "Nests",
       "Final Permittee Invoice Sent",
-      "Habitat Management Endowment ($567.39)",
+      "Habitat Management Endowment (567.39)",
       "Habitat Management Endowment Payment Date",
     ]);
     const log = sheets.find((sheet) => sheet.name !== "Summary" && sheet.name !== "Transfer");
@@ -612,5 +623,212 @@ describe("recipient-site records", () => {
     }
     apply(runtime, "migrations/0009_recipient_records.sql");
     expect(runtime.prepare(`SELECT name FROM sqlite_master WHERE name = 'transfer_records'`).get()).toBeTruthy();
+  });
+
+  it("covers max of log rows and delivered count as the log fills in", async () => {
+    const setup = await twoFirms();
+    await submitDelivery({
+      email: setup.userA.email,
+      permitId: setup.permitA.id,
+      deliveryDate: "2026-02-01",
+      adults: 3,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+    });
+    let overview = await loadEndowmentOverview();
+    let permitA = overview.permits.find((row) => row.permitId === setup.permitA.id)!;
+    expect(permitA.tortoiseCount).toBe(3);
+    expect(permitA.owedCents).toBe(3 * 56739);
+    await saveRecipientSettings({ rate: "600.00", overdueDays: "30", actor: "Canaan Preserve" });
+    for (const [index, id] of ["L1", "L2", "L3", "L4"].entries()) {
+      await saveTortoiseRow({
+        actor: { kind: "admin", label: "Canaan Preserve" },
+        permitId: setup.permitA.id,
+        draft: draft(id, "Male", "2027-01-01"),
+      });
+      overview = await loadEndowmentOverview();
+      permitA = overview.permits.find((row) => row.permitId === setup.permitA.id)!;
+      const logged = index + 1;
+      expect(permitA.tortoiseCount).toBe(Math.max(logged, 3));
+      if (logged < 3) {
+        expect(permitA.source).toBe("mixed");
+        expect(permitA.owedCents).toBe(logged * 60000 + (3 - logged) * 56739);
+      } else if (logged === 3) {
+        expect(permitA.source).toBe("log");
+        expect(permitA.owedCents).toBe(3 * 60000);
+      } else {
+        expect(permitA.tortoiseCount).toBe(4);
+        expect(permitA.owedCents).toBe(4 * 60000);
+      }
+    }
+    const warnings = await collectWarnings({ permitId: setup.permitA.id });
+    expect(warnings.some((row) => row.code === "count_mismatch")).toBe(true);
+  });
+
+  it("rejects oversized, bomb, huge-column, and over-cap imports quickly", async () => {
+    const started = Date.now();
+    const bomb = zipSync({
+      "xl/workbook.xml": strToU8("<workbook/>"),
+      "xl/worksheets/sheet1.xml": new Uint8Array(21 * 1024 * 1024),
+    });
+    expect(() => readXlsx(bomb)).toThrow(XlsxReadError);
+    const hugeCol = zipSync({
+      "xl/workbook.xml": strToU8(
+        `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Log" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="XFE1" t="inlineStr"><is><t>too far</t></is></c></row></sheetData></worksheet>`,
+      ),
+    });
+    expect(() => readXlsx(hugeCol)).toThrow(/XFD/);
+    expect(() => readXlsx(strToU8("not a zip"))).toThrow(/readable spreadsheet/);
+    const many = Array.from({ length: 5001 }, (_, index) => `2026-02-01,GT-${index},Male`).join("\n");
+    expect(() => parseTabularText(many)).toThrow(/5,000/);
+    expect(() => recheckPreviewRows(Array.from({ length: 5001 }, () => ({ line: 1, errors: [] })) as never)).toThrow(/5,000/);
+    expect(Date.now() - started).toBeLessThan(1000);
+    const csv = parseTabularText("Date Received,Gopher Tortoise ID,Sex\n2026-02-01,CSV-1,Female");
+    expect(csv[0]?.tortoiseId).toBe("CSV-1");
+    const setup = await twoFirms();
+    await signIn(setup.userA.email);
+    const big = new File([new Uint8Array(2 * 1024 * 1024 + 10)], "big.xlsx");
+    const form = new FormData();
+    form.set("file", big);
+    const preview = await previewFirmImport(setup.permitA.id, {}, form);
+    expect(preview.error).toMatch(/2 MB/);
+    const tampered = new FormData();
+    tampered.set(
+      "preview",
+      JSON.stringify([{ dateReceived: "bad", tortoiseId: "", sex: "Nope", line: 1, errors: [] }]),
+    );
+    const saved = await saveFirmImport(setup.permitA.id, {}, tampered);
+    expect(saved.error).toMatch(/highlighted|valid|Sex|ID/i);
+  });
+
+  it("updates transfer counts on correction, flags re-sign, and voids without exporting", async () => {
+    const setup = await twoFirms();
+    const delivery = await submitDelivery({
+      email: setup.userA.email,
+      permitId: setup.permitA.id,
+      deliveryDate: "2026-02-01",
+      adults: 1,
+      juveniles: 0,
+      submitNonce: crypto.randomUUID(),
+      now: new Date("2026-02-01T15:00:00.000Z"),
+    });
+    const store = await getRecipientStore();
+    const created = await store.getTransferByDelivery(delivery.id);
+    expect(created).toBeTruthy();
+    await saveTransferRecord({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      transferId: created!.id,
+      projectName: created!.projectName,
+      permitNo: created!.permitNo,
+      numberPermitted: String(created!.numberPermitted),
+      consultant: created!.consultant,
+      transferDate: created!.transferDate,
+      permitteeName: created!.permitteeName,
+      signatureName: "Alex Sample",
+      signatureDate: "2026-02-01",
+      noTransferred: "1",
+      noAccepted: "1",
+      healthNotes: "",
+    });
+    await correctDelivery({
+      deliveryId: delivery.id,
+      adults: 2,
+      juveniles: 0,
+      deliveryDate: "2026-02-02",
+      reason: "Count was short",
+      invoiceAlreadySent: false,
+    });
+    const corrected = await store.getTransferByDelivery(delivery.id);
+    expect(corrected?.noTransferred).toBe(2);
+    expect(corrected?.noAccepted).toBe(2);
+    expect(corrected?.transferDate).toBe("2026-02-02");
+    expect(corrected?.signatureName).toBe("Alex Sample");
+    expect(corrected?.resignNeeded).toBe(true);
+    const again = await syncTransferForDelivery((await (await getAgentStore()).getDelivery(delivery.id))!);
+    expect(again?.id).toBe(created!.id);
+    await expect(
+      store.saveTransfer({ ...corrected!, id: crypto.randomUUID() }),
+    ).rejects.toThrow(/already exists/);
+    await voidDelivery({ deliveryId: delivery.id, reason: "Wrong load", invoiceAlreadySent: false });
+    const voided = await store.getTransferByDelivery(delivery.id);
+    expect(voided?.voided).toBe(true);
+    const sheets = readXlsx(await buildRecipientWorkbook());
+    const transfer = sheets.find((sheet) => sheet.name === "Transfer");
+    expect(JSON.stringify(transfer?.rows)).not.toContain("Alpha Ridge");
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+    const html = renderToStaticMarkup(
+      await AdminRecipientPermitPage({ params: Promise.resolve({ id: setup.permitA.id }) }),
+    );
+    expect(html).toContain("voided");
+    expect(html).toContain("opacity-50");
+  });
+
+  it("rejects a repeated permit in one deposit and notes when more was deposited than owed", async () => {
+    const setup = await twoFirms();
+    await saveTortoiseRow({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      permitId: setup.permitA.id,
+      draft: draft("D1"),
+    });
+    await expect(
+      recordEndowmentDeposit({
+        actor: { kind: "admin", label: "Canaan Preserve" },
+        depositDate: "2026-03-01",
+        amount: "20.00",
+        reference: "CHK-DUP",
+        allocations: [
+          { permitId: setup.permitA.id, amount: "10.00" },
+          { permitId: setup.permitA.id, amount: "10.00" },
+        ],
+      }),
+    ).rejects.toThrow(/only once/);
+    await recordEndowmentDeposit({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      depositDate: "2026-03-01",
+      amount: "600.00",
+      reference: "CHK-OVER",
+      allocations: [{ permitId: setup.permitA.id, amount: "600.00" }],
+    });
+    const overview = await loadEndowmentOverview();
+    const permitA = overview.permits.find((row) => row.permitId === setup.permitA.id)!;
+    expect(permitA.overpaid).toBe(true);
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+    const html = renderToStaticMarkup(await AdminEndowmentPage());
+    expect(html).toContain("Deposited more than owed");
+  });
+
+  it("reserves Summary and Transfer sheet names and escapes spaced formulas", async () => {
+    const setup = await twoFirms();
+    await saveProjectSummary({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      permitId: setup.permitA.id,
+      project: "Summary",
+    });
+    await saveProjectSummary({
+      actor: { kind: "admin", label: "Canaan Preserve" },
+      permitId: setup.permitB.id,
+      project: "Transfer",
+    });
+    const sheets = readXlsx(await buildRecipientWorkbook());
+    expect(sheets.map((sheet) => sheet.name)).toContain("Summary");
+    expect(sheets.map((sheet) => sheet.name)).toContain("Transfer");
+    expect(sheets.filter((sheet) => sheet.name === "Summary")).toHaveLength(1);
+    expect(sheets.filter((sheet) => sheet.name === "Transfer")).toHaveLength(1);
+    expect(sheets.some((sheet) => sheet.name.startsWith("Summary "))).toBe(true);
+    expect(sheets.some((sheet) => sheet.name.startsWith("Transfer "))).toBe(true);
+    expect(escapeFormula(" =1+1")).toBe("' =1+1");
+    expect(escapeFormula("\t@SUM(A1)")).toBe("'\t@SUM(A1)");
+    const bytes = writeXlsx([{ name: "Summary", rows: [["ok"]] }]);
+    const xml = new TextDecoder().decode(
+      (await import("fflate")).unzipSync(bytes)["xl/styles.xml"],
+    );
+    expect(xml).toContain('cellStyle name="Normal"');
   });
 });

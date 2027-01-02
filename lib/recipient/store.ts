@@ -233,6 +233,10 @@ export function createMemoryRecipientStore(): RecipientStore {
     },
     async saveTransfer(row) {
       await withMemoryLock(async () => {
+        const duplicate = memory.transfers.find((item) => item.deliveryId === row.deliveryId && item.id !== row.id);
+        if (duplicate) {
+          throw new Error("A transfer record already exists for this delivery.");
+        }
         const index = memory.transfers.findIndex((item) => item.id === row.id);
         if (index === -1) {
           memory.transfers.push(clone(row));
@@ -343,6 +347,8 @@ function transferFromDb(row: Record<string, unknown>): TransferRecord {
     noTransferred: Number(row.no_transferred),
     noAccepted: Number(row.no_accepted),
     healthNotes: row.health_notes ? String(row.health_notes) : null,
+    voided: asBool(row.voided),
+    resignNeeded: asBool(row.resign_needed),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     updatedBy: row.updated_by ? String(row.updated_by) : null,
@@ -393,6 +399,13 @@ export function createD1RecipientStore(db: D1Binding): RecipientStore {
       return;
     }
     await db.batch(RECIPIENT_RECORDS_SCHEMA.map((sql) => db.prepare(sql)));
+    for (const column of ["voided INTEGER NOT NULL DEFAULT 0", "resign_needed INTEGER NOT NULL DEFAULT 0"]) {
+      try {
+        await db.prepare(`ALTER TABLE transfer_records ADD COLUMN ${column}`).run();
+      } catch {
+        // Column already exists on databases created from the current schema.
+      }
+    }
     const settings = await db.prepare(`SELECT id FROM recipient_settings WHERE id = 1`).first();
     if (!settings) {
       const now = new Date().toISOString();
@@ -582,14 +595,15 @@ export function createD1RecipientStore(db: D1Binding): RecipientStore {
           `INSERT INTO transfer_records (
             id, delivery_id, permit_id, engagement_id, project_name, permit_no, number_permitted, consultant, transfer_date,
             permittee_name, signature_name, signature_date, signature_stamped_by, signature_stamped_at,
-            no_transferred, no_accepted, health_notes, created_at, updated_at, updated_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            no_transferred, no_accepted, health_notes, voided, resign_needed, created_at, updated_at, updated_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             project_name=excluded.project_name, permit_no=excluded.permit_no, number_permitted=excluded.number_permitted,
             consultant=excluded.consultant, transfer_date=excluded.transfer_date, permittee_name=excluded.permittee_name,
             signature_name=excluded.signature_name, signature_date=excluded.signature_date,
             signature_stamped_by=excluded.signature_stamped_by, signature_stamped_at=excluded.signature_stamped_at,
             no_transferred=excluded.no_transferred, no_accepted=excluded.no_accepted, health_notes=excluded.health_notes,
+            voided=excluded.voided, resign_needed=excluded.resign_needed,
             updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
         )
         .bind(
@@ -610,6 +624,8 @@ export function createD1RecipientStore(db: D1Binding): RecipientStore {
           row.noTransferred,
           row.noAccepted,
           row.healthNotes,
+          row.voided ? 1 : 0,
+          row.resignNeeded ? 1 : 0,
           row.createdAt,
           row.updatedAt,
           row.updatedBy,
@@ -742,21 +758,21 @@ export function createD1RecipientStore(db: D1Binding): RecipientStore {
     },
     async saveDeposit(row) {
       await ensure();
-      await db
-        .prepare(
-          `INSERT INTO endowment_deposits (id, deposit_date, amount_cents, reference, note, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(row.id, row.depositDate, row.amountCents, row.reference, row.note, row.createdBy, row.createdAt)
-        .run();
-      for (const allocation of row.allocations) {
-        await db
+      await db.batch([
+        db
           .prepare(
-            `INSERT INTO endowment_deposit_allocations (deposit_id, permit_id, amount_cents) VALUES (?, ?, ?)`,
+            `INSERT INTO endowment_deposits (id, deposit_date, amount_cents, reference, note, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .bind(row.id, allocation.permitId, allocation.amountCents)
-          .run();
-      }
+          .bind(row.id, row.depositDate, row.amountCents, row.reference, row.note, row.createdBy, row.createdAt),
+        ...row.allocations.map((allocation) =>
+          db
+            .prepare(
+              `INSERT INTO endowment_deposit_allocations (deposit_id, permit_id, amount_cents) VALUES (?, ?, ?)`,
+            )
+            .bind(row.id, allocation.permitId, allocation.amountCents),
+        ),
+      ]);
     },
   };
 }
