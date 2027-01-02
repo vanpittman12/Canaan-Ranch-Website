@@ -35,6 +35,7 @@ export function normalizeIntake(intake: StoredIntake): IntakeFields {
     buyerPhone: intake.buyerPhone ?? "",
     tortoiseCount: intake.tortoiseCount ?? 0,
     perGtRate: intake.perGtRate ?? 0,
+    juvenileRate: intake.juvenileRate,
     relocationCounty: intake.relocationCounty ?? "",
     authorizedAgentName: intake.authorizedAgentName ?? "",
     authorizedAgentCompany: intake.authorizedAgentCompany ?? "",

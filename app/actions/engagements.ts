@@ -83,9 +83,14 @@ export async function createEngagement(
   }
   await recordRateLimitHit(limitKey, INTAKE_SUBMIT_RULE);
 
-  const engagement = await persistAndNotifyNewEngagement(() =>
-    createEngagementRecord(publicIntakeFields(parsed.data)),
-  );
+  const { loadDefaultRates } = await import("@/lib/admin/settings");
+  const { snapshotRatesAtIntake } = await import("@/lib/admin/rate-snapshots");
+  const rates = await loadDefaultRates();
+  const engagement = await persistAndNotifyNewEngagement(async () => {
+    const created = await createEngagementRecord(publicIntakeFields(parsed.data, rates));
+    await snapshotRatesAtIntake(created);
+    return (await getEngagement(created.id)) ?? created;
+  });
   // Mark the visitor's autosaved draft completed. Never throws.
   await completeDraftSafely(formData.get(INTAKE_DRAFT_FORM_FIELD), engagement.id);
   redirect(`/engagements/${engagement.id}`);
@@ -114,7 +119,14 @@ export async function updateIntake(
 
   await saveEngagement({
     ...engagement,
-    intake: publicIntakeFields(parsed.data),
+    intake: {
+      ...publicIntakeFields(parsed.data, {
+        adultRate: engagement.intake.perGtRate,
+        juvenileRate: engagement.intake.juvenileRate,
+      }),
+      perGtRate: engagement.intake.perGtRate,
+      juvenileRate: engagement.intake.juvenileRate,
+    },
   });
   revalidatePath(`/engagements/${engagementId}`);
   redirect(`/engagements/${engagementId}`);

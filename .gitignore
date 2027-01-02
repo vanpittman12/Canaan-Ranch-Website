@@ -45,6 +45,7 @@ yarn-error.log*
 /data/fwc-match.json
 /data/admin-oversight.json
 /data/recipient-records.json
+/data/admin-settings.json
 /data/uploads/*
 !/data/uploads/.gitkeep
 

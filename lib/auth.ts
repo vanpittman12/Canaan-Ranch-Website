@@ -1,4 +1,5 @@
 import { currentAdminSessionVersion } from "./security-state";
+import { adminOversightEnabled } from "./feature-flags";
 
 export const ADMIN_COOKIE = "cr_admin_session";
 const MAX_AGE_SECONDS = 60 * 60 * 12;
@@ -97,30 +98,77 @@ async function sign(value: string) {
 }
 
 /**
- * Session token: `<version>.<issuedAt>.<hmac>`. `version` is the admin session
- * version in D1 (lib/security-state.ts); logout bumps it, which revokes every
- * session issued before. Legacy two-part tokens are rejected (one re-login).
+ * Session token with the oversight flag off: `<version>.<issuedAt>.<hmac>`.
+ * `version` is the admin session version in D1 (lib/security-state.ts); logout
+ * bumps it, which revokes every session issued before. Legacy two-part tokens
+ * are rejected (one re-login).
+ *
+ * With ADMIN_OVERSIGHT_ENABLED, the token is
+ * `<version>.<issuedAt>.<sessionId>.<hmac>` so one session can be signed out
+ * without ending the others.
  */
-export async function createAdminSession(version?: number) {
+export async function createAdminSession(
+  version?: number,
+  session?: { userAgent?: string | null; ipRegion?: string | null },
+) {
   const v = version ?? (await currentAdminSessionVersion());
   const issuedAt = Date.now().toString();
-  const payload = `${v}.${issuedAt}`;
+  if (!adminOversightEnabled()) {
+    const payload = `${v}.${issuedAt}`;
+    return `${payload}.${await sign(payload)}`;
+  }
+  const sessionId = crypto.randomUUID();
+  const payload = `${v}.${issuedAt}.${sessionId}`;
+  const { recordAdminSession } = await import("./admin/sessions");
+  await recordAdminSession({
+    sessionId,
+    userAgent: session?.userAgent,
+    ipRegion: session?.ipRegion,
+  });
   return `${payload}.${await sign(payload)}`;
 }
 
 function parseSession(token: string | undefined | null) {
-  if (!token || typeof token !== "string" || token.length > 256) {
+  if (!token || typeof token !== "string" || token.length > 320) {
     return null;
   }
   const parts = token.split(".");
-  if (parts.length !== 3) {
-    return null;
+  if (parts.length === 3) {
+    const [version, issuedAt, signature] = parts;
+    if (!signature || !/^\d{1,12}$/.test(version) || !/^\d{1,16}$/.test(issuedAt)) {
+      return null;
+    }
+    return {
+      version: Number(version),
+      issuedAt: Number(issuedAt),
+      sessionId: null as string | null,
+      payload: `${version}.${issuedAt}`,
+      signature,
+    };
   }
-  const [version, issuedAt, signature] = parts;
-  if (!signature || !/^\d{1,12}$/.test(version) || !/^\d{1,16}$/.test(issuedAt)) {
-    return null;
+  if (parts.length === 4) {
+    const [version, issuedAt, sessionId, signature] = parts;
+    if (
+      !signature ||
+      !/^\d{1,12}$/.test(version) ||
+      !/^\d{1,16}$/.test(issuedAt) ||
+      !/^[0-9a-f-]{36}$/i.test(sessionId)
+    ) {
+      return null;
+    }
+    return {
+      version: Number(version),
+      issuedAt: Number(issuedAt),
+      sessionId,
+      payload: `${version}.${issuedAt}.${sessionId}`,
+      signature,
+    };
   }
-  return { version: Number(version), issuedAt: Number(issuedAt), payload: `${version}.${issuedAt}`, signature };
+  return null;
+}
+
+export function adminSessionIdFromToken(token: string | undefined | null) {
+  return parseSession(token)?.sessionId ?? null;
 }
 
 /**
@@ -131,6 +179,12 @@ export async function verifyAdminSessionSignature(token: string | undefined | nu
   const parsed = parseSession(token);
   if (!parsed) {
     return false;
+  }
+  if (!adminOversightEnabled() && parsed.sessionId) {
+    return false;
+  }
+  if (adminOversightEnabled() && !parsed.sessionId) {
+    // Allow a still-valid older cookie until it expires.
   }
   const expected = await sign(parsed.payload);
   if (!signaturesMatch(parsed.signature, expected)) {
@@ -145,7 +199,18 @@ export async function verifyAdminSession(token: string | undefined | null) {
     return false;
   }
   const parsed = parseSession(token)!;
-  return parsed.version === (await currentAdminSessionVersion());
+  if (parsed.version !== (await currentAdminSessionVersion())) {
+    return false;
+  }
+  if (!adminOversightEnabled()) {
+    return parsed.sessionId == null;
+  }
+  if (!parsed.sessionId) {
+    // Older cookies issued before per-session records still work until they expire.
+    return true;
+  }
+  const { touchAdminSession } = await import("./admin/sessions");
+  return touchAdminSession(parsed.sessionId);
 }
 
 export function sessionCookieOptions() {

@@ -30,6 +30,8 @@ export interface IntakeFields {
   buyerPhone: string;
   tortoiseCount: number;
   perGtRate: number;
+  /** Snapshot of the juvenile rate at intake. Missing on older records. */
+  juvenileRate?: number;
   relocationCounty: string;
   authorizedAgentName: string;
   authorizedAgentCompany: string;

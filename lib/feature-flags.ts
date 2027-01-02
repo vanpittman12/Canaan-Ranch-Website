@@ -8,10 +8,12 @@
  * It also needs QBO_SETUP_ENABLED and AGENT_PORTAL_ENABLED. A separate switch
  * keeps the current per-agent portal unchanged until Van turns firms on.
  * ADMIN_OVERSIGHT_ENABLED opens the admin overview, payment snapshots, notes,
- * history, documents, and CSV exports.
+ * history, documents, CSV exports, settings, engagement edits, rate proposals,
+ * and per-session admin sign-out.
  * RECIPIENT_RECORDS_ENABLED opens FWC recipient-site logs, transfer records,
  * project summaries, the habitat endowment trust, and the master export.
- * It also needs FIRMS_ENABLED.
+ * It also needs FIRMS_ENABLED. Each of these two switches can be on without
+ * the other.
  */
 function flagOn(name: string) {
   return process.env[name]?.trim().toLowerCase() === "true";

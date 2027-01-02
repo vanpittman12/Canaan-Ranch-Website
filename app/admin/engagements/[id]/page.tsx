@@ -9,6 +9,9 @@ import { AdminPermitPanel } from "@/components/admin-permit-panel";
 import { HideFromLedgerForm } from "@/components/hide-from-ledger-form";
 import { MarkDeclinedForm } from "@/components/mark-declined-form";
 import { RateOverrideForm } from "@/components/rate-override-form";
+import { AdminEngagementEditForm } from "@/components/admin-engagement-edit-form";
+import { AdminLifecycleForms } from "@/components/admin-lifecycle-forms";
+import { AdminRateProposalPanel } from "@/components/admin-rate-proposal";
 import { ReservationLetterForm } from "@/components/reservation-letter-form";
 import { ReviewForm } from "@/components/review-form";
 import { SiteHeader } from "@/components/site-header";
@@ -24,8 +27,15 @@ import { describeDocuSignSeam } from "@/lib/docusign";
 import { adminOversightEnabled, qboSetupEnabled } from "@/lib/feature-flags";
 import { formatGopherTortoiseCount } from "@/lib/intake-steps";
 import { engagementRates } from "@/lib/agent/rates";
+import { termsAreLocked } from "@/lib/admin/lock";
+import { loadLifecycle, listCancelledEngagementIds } from "@/lib/admin/lifecycle";
+import { backfillEngagementRateSnapshots } from "@/lib/admin/rate-snapshots";
+import { loadSiteCapacityTotal } from "@/lib/admin/settings";
+import { getAdminSettingsStore } from "@/lib/admin/settings-store";
+import { capacityTotals } from "@/lib/admin/capacity";
+import { getFirmStore } from "@/lib/agent/firm-store";
 import { addOneYear, dealEconomics, formatLongDate, formatUsd } from "@/lib/money";
-import { getEngagement } from "@/lib/store";
+import { getEngagement, listEngagements } from "@/lib/store";
 import {
   buyerNoticeAddress,
   dealTitle,
@@ -43,12 +53,16 @@ export default async function AdminEngagementPage({
 }) {
   await requireAdmin();
   const { id } = await params;
-  const engagement = await getEngagement(id);
+  let engagement = await getEngagement(id);
   if (!engagement) {
     notFound();
   }
   const seam = describeDocuSignSeam();
   const oversight = adminOversightEnabled();
+  if (oversight) {
+    await backfillEngagementRateSnapshots();
+    engagement = (await getEngagement(id)) ?? engagement;
+  }
   const rates = oversight ? engagementRates(engagement) : null;
   const economics = rates
     ? {
@@ -62,6 +76,28 @@ export default async function AdminEngagementPage({
   const snapshots = oversight ? await (await getAdminStore()).listSnapshots() : [];
   const engagementSnapshots = snapshots.filter((row) => row.engagementId === engagement.id);
   const deliveries = oversight && qboSetupEnabled() ? await (await getAgentStore()).listDeliveries(engagement.id) : [];
+  const locked = oversight ? termsAreLocked(engagement) : false;
+  const lifecycle = oversight ? await loadLifecycle(engagement.id) : null;
+  const proposals = oversight ? await (await getAdminSettingsStore()).listProposals(engagement.id) : [];
+  const permits = oversight && qboSetupEnabled() ? await (await getAgentStore()).listPermits(engagement.id) : [];
+  let overCapacity = false;
+  if (oversight) {
+    const all = await listEngagements();
+    const allDeliveries = qboSetupEnabled() ? await (await getAgentStore()).listAllDeliveries() : [];
+    let issuedIds: string[] = [];
+    try {
+      issuedIds = await (await getFirmStore()).listIssuedEngagementIds();
+    } catch {
+      issuedIds = [];
+    }
+    overCapacity = capacityTotals({
+      engagements: all,
+      deliveries: allDeliveries,
+      issuedIds,
+      totalCapacity: await loadSiteCapacityTotal(),
+      cancelledIds: await listCancelledEngagementIds(),
+    }).overCapacity;
+  }
 
   return (
     <div className={oversight ? "min-h-screen overflow-x-hidden bg-paper" : "min-h-screen bg-paper"}>
@@ -88,6 +124,17 @@ export default async function AdminEngagementPage({
                 {oversight
                   ? formatEastern(engagement.archivedAt)
                   : new Date(engagement.archivedAt).toLocaleString("en-US")}
+              </p>
+            ) : null}
+            {oversight && overCapacity ? (
+              <p className="mt-2 text-sm text-terracotta">
+                Over capacity. This is informational only and does not block review, DocuSign, or
+                deliveries.
+              </p>
+            ) : null}
+            {lifecycle ? (
+              <p className="mt-2 text-sm text-terracotta">
+                {lifecycle.kind === "cancelled" ? "Cancelled" : "Closed"} · {lifecycle.reason}
               </p>
             ) : null}
           </div>
@@ -161,8 +208,22 @@ export default async function AdminEngagementPage({
                   value={`${engagement.intake.sellerWitnessName} · ${engagement.intake.sellerWitnessEmail}`}
                 />
               </dl>
-              <RateOverrideForm engagement={engagement} />
+              <RateOverrideForm engagement={engagement} locked={locked} showJuvenile={oversight} />
             </section>
+
+            {oversight ? (
+              <AdminEngagementEditForm engagement={engagement} permits={permits} locked={locked} />
+            ) : null}
+
+            {oversight ? <AdminRateProposalPanel proposals={proposals} /> : null}
+
+            {oversight ? (
+              <AdminLifecycleForms
+                engagementId={engagement.id}
+                archivedAt={engagement.archivedAt}
+                lifecycle={lifecycle}
+              />
+            ) : null}
 
             <section className="surface-card">
               <h2 className="type-h2 text-forest">Seller (static)</h2>
@@ -176,7 +237,7 @@ export default async function AdminEngagementPage({
                 <Row stacked={oversight} label="Venue" value={brand.venue} />
                 <Row stacked={oversight}
                   label="Juvenile rate"
-                  value={`${formatUsd(brand.juvenileRate)} per juvenile (all-in, not added to the adult rate)`}
+                  value={`${formatUsd(rates?.juvenileRate ?? brand.juvenileRate)} per juvenile (all-in, not added to the adult rate)`}
                 />
                 <Row stacked={oversight} label="Deposits" value="None required" />
                 <Row stacked={oversight} label="FWC status" value={brand.fwcStatus} />

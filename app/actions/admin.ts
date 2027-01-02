@@ -97,15 +97,31 @@ export async function loginAdmin(
 
   await clearRateLimit(limitKey);
   const jar = await cookies();
-  jar.set(ADMIN_COOKIE, await createAdminSession(), sessionCookieOptions());
+  const headerList = await headers();
+  jar.set(
+    ADMIN_COOKIE,
+    await createAdminSession(undefined, {
+      userAgent: headerList.get("user-agent"),
+      ipRegion: headerList.get("cf-ipcountry") || headerList.get("cf-region"),
+    }),
+    sessionCookieOptions(),
+  );
   redirect("/admin");
 }
 
 export async function logoutAdmin() {
   const jar = await cookies();
+  const token = jar.get(ADMIN_COOKIE)?.value;
   // Only a valid session may revoke (prevents anonymous logout-spam).
-  if (await verifyAdminSession(jar.get(ADMIN_COOKIE)?.value)) {
-    await bumpAdminSessionVersion();
+  if (await verifyAdminSession(token)) {
+    const { adminOversightEnabled } = await import("@/lib/feature-flags");
+    if (adminOversightEnabled()) {
+      const { adminSessionIdFromToken } = await import("@/lib/auth");
+      const { revokeAdminSessionByToken } = await import("@/lib/admin/sessions");
+      await revokeAdminSessionByToken(adminSessionIdFromToken(token));
+    } else {
+      await bumpAdminSessionVersion();
+    }
   }
   jar.delete(ADMIN_COOKIE);
   redirect("/admin/login");
@@ -368,15 +384,42 @@ export async function overridePerGtRate(
   if (!engagement) {
     return { error: "Engagement not found." };
   }
+  const { adminOversightEnabled } = await import("@/lib/feature-flags");
+  if (adminOversightEnabled()) {
+    const { termsAreLocked, AMENDMENT_NEEDED } = await import("@/lib/admin/lock");
+    if (termsAreLocked(engagement)) {
+      return { error: AMENDMENT_NEEDED };
+    }
+  }
   const rate = Number(formData.get("perGtRate"));
+  const juvenileRaw = formData.get("juvenileRate");
   if (!Number.isFinite(rate) || rate < 1) {
     return { error: "Enter a valid per-GT rate." };
   }
+  const juvenileRate =
+    juvenileRaw == null || String(juvenileRaw).trim() === ""
+      ? engagement.intake.juvenileRate
+      : Number(juvenileRaw);
+  if (juvenileRaw != null && String(juvenileRaw).trim() !== "" && (!Number.isFinite(juvenileRate) || Number(juvenileRate) < 1)) {
+    return { error: "Enter a valid juvenile rate." };
+  }
 
-  await saveEngagement({
+  const next = {
     ...engagement,
-    intake: { ...engagement.intake, perGtRate: Math.round(rate) },
-  });
+    intake: {
+      ...engagement.intake,
+      perGtRate: Math.round(rate),
+      juvenileRate: juvenileRate == null ? engagement.intake.juvenileRate : Math.round(Number(juvenileRate)),
+    },
+  };
+  await saveEngagement(next);
+  if (adminOversightEnabled()) {
+    const { persistRateSnapshot } = await import("@/lib/admin/rate-snapshots");
+    await persistRateSnapshot(next, "admin-override", {
+      adultRate: next.intake.perGtRate,
+      juvenileRate: next.intake.juvenileRate || (await import("@/lib/brand")).brand.juvenileRate,
+    });
+  }
   await recordAdminEvent({
     engagementId,
     kind: "rate",

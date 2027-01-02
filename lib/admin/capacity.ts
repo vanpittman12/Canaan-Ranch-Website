@@ -38,10 +38,14 @@ export function capacityTotals(input: {
   deliveries: DeliveryRecord[];
   issuedIds: Iterable<string>;
   totalCapacity?: number;
+  cancelledIds?: Iterable<string>;
 }) {
   const issued = new Set(input.issuedIds);
+  const cancelled = new Set(input.cancelledIds ?? []);
   const live = liveDeliveries(input.deliveries);
-  const reservedEngagements = input.engagements.filter((row) => issued.has(row.id));
+  const reservedEngagements = input.engagements.filter(
+    (row) => issued.has(row.id) && !cancelled.has(row.id),
+  );
   const reserved = reservedEngagements.reduce((sum, row) => sum + row.intake.tortoiseCount, 0);
   const delivered = deliveredCount(live);
   const engagementIds = new Set([
@@ -51,7 +55,8 @@ export function capacityTotals(input: {
   let used = 0;
   for (const id of engagementIds) {
     const engagement = input.engagements.find((row) => row.id === id);
-    const reservedHere = engagement && issued.has(id) ? engagement.intake.tortoiseCount : 0;
+    const reservedHere =
+      engagement && issued.has(id) && !cancelled.has(id) ? engagement.intake.tortoiseCount : 0;
     const deliveredHere = deliveredCount(live.filter((row) => row.engagementId === id));
     used += Math.max(reservedHere, deliveredHere);
   }

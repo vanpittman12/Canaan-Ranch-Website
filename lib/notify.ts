@@ -134,6 +134,17 @@ export function newEngagementRecipients() {
   return recipients;
 }
 
+/** Flag off keeps the #83 recipient list. Flag on uses the Settings list. */
+export async function resolveNewEngagementRecipients() {
+  const { adminOversightEnabled } = await import("./feature-flags");
+  if (!adminOversightEnabled()) {
+    return newEngagementRecipients();
+  }
+  const { loadNotificationEmails } = await import("./admin/settings");
+  const emails = await loadNotificationEmails();
+  return emails && emails.length > 0 ? emails : [NEW_ENGAGEMENT_NOTIFY_TO];
+}
+
 /** Van plus the buyer notice email. Dedupes if they are the same mailbox. */
 export function reservationLetterRecipients(buyerNoticeEmail: string) {
   const recipients = [RESERVATION_LETTER_NOTIFY_TO];
@@ -201,7 +212,10 @@ export function toNewEngagementNotice(engagement: EngagementLike): NewEngagement
   };
 }
 
-export function buildNewEngagementEmail(notice: NewEngagementNotice): NewEngagementEmail {
+export function buildNewEngagementEmail(
+  notice: NewEngagementNotice,
+  recipients = newEngagementRecipients(),
+): NewEngagementEmail {
   const reviewUrl = adminReviewUrl(notice.id);
   const subject = `New Canaan Preserve intake — ${notice.reference}`;
   const noticeAddress = displayValue(buyerNoticeAddress(notice));
@@ -249,7 +263,7 @@ export function buildNewEngagementEmail(notice: NewEngagementNotice): NewEngagem
 
   return {
     from: notifyFromAddress(),
-    to: newEngagementRecipients(),
+    to: recipients,
     subject,
     text,
     html,
@@ -361,7 +375,7 @@ export async function notifyNewEngagement(
   notice: NewEngagementNotice,
   http: NotifyHttp = defaultHttp(),
 ): Promise<NotifyResult> {
-  const email = buildNewEngagementEmail(notice);
+  const email = buildNewEngagementEmail(notice, await resolveNewEngagementRecipients());
   if (!isEmailNotifyEnabled()) {
     console.info("[notify] stub: new engagement email (Gmail OAuth secrets unset)", {
       to: email.to,

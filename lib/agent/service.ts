@@ -59,6 +59,10 @@ function adultRate(engagement: Engagement) {
   return engagement.intake.perGtRate || brand.defaultPerGtRate;
 }
 
+function juvenileRate(engagement: Engagement) {
+  return engagement.intake.juvenileRate || brand.juvenileRate;
+}
+
 export function snapshotAmounts(
   adults: number,
   juveniles: number,
@@ -554,7 +558,7 @@ export async function submitDelivery(input: {
   } catch (error) {
     throw new AgentError(error instanceof Error ? error.message : "Enter a valid delivery date.");
   }
-  const amounts = snapshotAmounts(adults, juveniles, adultRate(engagement));
+  const amounts = snapshotAmounts(adults, juveniles, adultRate(engagement), juvenileRate(engagement));
   const delivery: DeliveryRecord = {
     id: crypto.randomUUID(),
     engagementId: engagement.id,
