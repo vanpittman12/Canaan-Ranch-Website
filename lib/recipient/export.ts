@@ -1,3 +1,4 @@
+import { toCsv } from "../admin/csv";
 import { getRecipientStore } from "./store";
 import { formatUsdCents, listRecipientProjects, refreshAllAccruals } from "./service";
 import type { ProjectSummaryView, TransferRecord, TortoiseLogRecord } from "./types";
@@ -235,27 +236,18 @@ export function endowmentCsv(rows: Array<{
     "Overdue tortoises",
     "Payment date",
   ];
-  const lines = [header.join(",")];
-  for (const row of rows) {
-    lines.push(
-      [
-        csv(row.permitNumber),
-        csv(row.project),
-        csv(row.firmName ?? ""),
-        String(row.tortoiseCount),
-        (row.owedCents / 100).toFixed(2),
-        (row.depositedCents / 100).toFixed(2),
-        (row.outstandingCents / 100).toFixed(2),
-        String(row.overdueCount),
-        csv(row.paymentDate ?? ""),
-      ].join(","),
-    );
-  }
-  return lines.join("\n");
-}
-
-function csv(value: string) {
-  const escaped = value.replace(/"/g, '""');
-  const safe = /^[=+\-@\t\r]/.test(escaped) || /^[ \t\r]+[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
-  return `"${safe}"`;
+  return toCsv(
+    header,
+    rows.map((row) => [
+      row.permitNumber,
+      row.project,
+      row.firmName ?? "",
+      row.tortoiseCount,
+      (row.owedCents / 100).toFixed(2),
+      (row.depositedCents / 100).toFixed(2),
+      (row.outstandingCents / 100).toFixed(2),
+      row.overdueCount,
+      row.paymentDate ?? "",
+    ]),
+  );
 }

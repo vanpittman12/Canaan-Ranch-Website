@@ -29,6 +29,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -39,7 +40,9 @@ import {
   saveFirmImport,
   saveFirmTortoise,
 } from "@/app/actions/recipient";
+import AdminPage from "@/app/admin/page";
 import AdminRecipientPage from "@/app/admin/recipient/page";
+import { AdminNav } from "@/components/admin-nav";
 import AdminRecipientPermitPage from "@/app/admin/recipient/permits/[id]/page";
 import AdminEndowmentPage from "@/app/admin/recipient/endowment/page";
 import { GET as adminExport } from "@/app/admin/recipient/export/route";
@@ -60,7 +63,7 @@ import {
   submitDelivery,
   voidDelivery,
 } from "./agent/service";
-import { recipientRecordsEnabled } from "./feature-flags";
+import { adminOversightEnabled, recipientRecordsEnabled } from "./feature-flags";
 import { countAdultsRelocated } from "./recipient/adults";
 import { parseTabularText, parseXlsxBytes, recheckPreviewRows } from "./recipient/import";
 import { buildRecipientWorkbook } from "./recipient/export";
@@ -75,7 +78,9 @@ import {
   saveTransferRecord,
   syncTransferForDelivery,
 } from "./recipient/service";
+import { resetAdminStoreForTests } from "./admin/store";
 import { resetRecipientStoreForTests, getRecipientStore } from "./recipient/store";
+import { ADMIN_OVERSIGHT_SCHEMA } from "./admin/schema";
 import { RECIPIENT_RECORDS_SCHEMA } from "./recipient/schema";
 import { escapeFormula, readXlsx, writeXlsx, XlsxReadError } from "./recipient/xlsx";
 import { resetQboMockState } from "./qbo/mock";
@@ -185,6 +190,7 @@ describe("recipient-site records", () => {
     resetAgentStoreForTests();
     resetFirmStoreForTests();
     resetRecipientStoreForTests();
+    resetAdminStoreForTests();
     resetFwcStoreForTests();
     resetQboMockState();
   });
@@ -195,6 +201,7 @@ describe("recipient-site records", () => {
     resetAgentStoreForTests();
     resetFirmStoreForTests();
     resetRecipientStoreForTests();
+    resetAdminStoreForTests();
   });
 
   async function twoFirms() {
@@ -584,7 +591,39 @@ describe("recipient-site records", () => {
     expect(await (await getRecipientStore()).getTransferByDelivery(delivery.id)).toBeNull();
   });
 
-  it("applies migration 0009 on a fresh database and on a #84 database", async () => {
+  it("keeps oversight and recipient records working together and separately", async () => {
+    cookieJar.set(ADMIN_COOKIE, await createAdminSession());
+    process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    process.env.RECIPIENT_RECORDS_ENABLED = "false";
+    expect(adminOversightEnabled()).toBe(true);
+    expect(recipientRecordsEnabled()).toBe(false);
+    await expect(AdminRecipientPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("notFound");
+    const oversightOnly = renderToStaticMarkup(createElement(AdminNav, { current: "/admin" }));
+    expect(oversightOnly).toContain("Overview");
+    expect(oversightOnly).not.toContain("Recipient records");
+
+    process.env.ADMIN_OVERSIGHT_ENABLED = "false";
+    process.env.RECIPIENT_RECORDS_ENABLED = "true";
+    expect(adminOversightEnabled()).toBe(false);
+    expect(recipientRecordsEnabled()).toBe(true);
+    const recipientOnly = renderToStaticMarkup(
+      await AdminPage({ searchParams: Promise.resolve({}) }),
+    );
+    expect(recipientOnly).toContain("Review ledger");
+    expect(recipientOnly).toContain("Recipient records");
+    expect(renderToStaticMarkup(createElement(AdminNav, { current: "/admin" }))).toBe("");
+
+    process.env.ADMIN_OVERSIGHT_ENABLED = "true";
+    const both = renderToStaticMarkup(createElement(AdminNav, { current: "/admin" }));
+    expect(both).toContain("Overview");
+    expect(both).toContain("Recipient records");
+    const recipientPage = renderToStaticMarkup(
+      await AdminRecipientPage({ searchParams: Promise.resolve({}) }),
+    );
+    expect(recipientPage).toContain("Recipient-site records");
+  });
+
+  it("applies migration 0009 on a fresh database and after 0008", async () => {
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require("node:sqlite") as {
       DatabaseSync: new (path: string) => {
@@ -615,14 +654,21 @@ describe("recipient-site records", () => {
       )`,
     ).run();
     apply(from84, "migrations/0007_agent_firms.sql");
+    apply(from84, "migrations/0008_admin_oversight.sql");
     apply(from84, "migrations/0009_recipient_records.sql");
+    expect(from84.prepare(`SELECT name FROM sqlite_master WHERE name = 'admin_notes'`).get()).toBeTruthy();
     expect(from84.prepare(`SELECT name FROM sqlite_master WHERE name = 'endowment_deposits'`).get()).toBeTruthy();
     const runtime = new DatabaseSync(":memory:");
+    for (const sql of ADMIN_OVERSIGHT_SCHEMA) {
+      runtime.prepare(sql).run();
+    }
     for (const sql of RECIPIENT_RECORDS_SCHEMA) {
       runtime.prepare(sql).run();
     }
+    apply(runtime, "migrations/0008_admin_oversight.sql");
     apply(runtime, "migrations/0009_recipient_records.sql");
     expect(runtime.prepare(`SELECT name FROM sqlite_master WHERE name = 'transfer_records'`).get()).toBeTruthy();
+    expect(runtime.prepare(`SELECT name FROM sqlite_master WHERE name = 'admin_notes'`).get()).toBeTruthy();
   });
 
   it("covers max of log rows and delivered count as the log fills in", async () => {

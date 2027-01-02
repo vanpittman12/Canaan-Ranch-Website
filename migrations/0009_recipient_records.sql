@@ -1,5 +1,5 @@
--- FWC recipient-site record keeping. Additive only. Does not edit 0005–0007.
--- Migration 0008 is reserved for admin oversight (PR #83).
+-- FWC recipient-site record keeping. Additive only. Does not edit 0005–0008.
+-- Apply after 0008_admin_oversight.sql.
 -- Also created lazily at runtime by lib/recipient/schema.ts so this migration
 -- and CREATE TABLE IF NOT EXISTS can run in either order.
 

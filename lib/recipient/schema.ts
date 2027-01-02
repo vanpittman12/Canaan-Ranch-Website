@@ -1,4 +1,4 @@
-/** Runtime CREATE TABLE IF NOT EXISTS matching migrations/0009_recipient_records.sql. */
+/** Runtime CREATE TABLE IF NOT EXISTS matching migrations/0009_recipient_records.sql. Apply after 0008. */
 export const RECIPIENT_RECORDS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS recipient_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { csvResponse } from "@/lib/admin/csv";
 import { ADMIN_COOKIE, verifyAdminSession } from "@/lib/auth";
 import { recipientRecordsEnabled } from "@/lib/feature-flags";
 import { endowmentCsv } from "@/lib/recipient/export";
@@ -15,12 +16,5 @@ export async function GET() {
     return new Response("Authentication required.", { status: 401 });
   }
   const overview = await loadEndowmentOverview();
-  const csv = endowmentCsv(overview.permits);
-  return new Response(csv, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="habitat-endowment.csv"',
-      "Cache-Control": "no-store",
-    },
-  });
+  return csvResponse("habitat-endowment.csv", endowmentCsv(overview.permits));
 }
