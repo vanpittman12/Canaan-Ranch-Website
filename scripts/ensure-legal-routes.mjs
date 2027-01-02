@@ -13,7 +13,7 @@
  * 3. Stages the incremental cache under `cdn-cgi/_next_cache` for the
  *    static-assets incremental cache adapter
  */
-import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -23,7 +23,8 @@ const assetsDir = path.join(openNextDir, "assets");
 const cacheRoot = path.join(openNextDir, "cache");
 const staticAssetsCacheDir = path.join(assetsDir, "cdn-cgi", "_next_cache");
 
-const LEGAL_ROUTES = ["privacy", "terms"];
+const LEGAL_ROUTES = ["terms"];
+const DYNAMIC_ROUTES = ["privacy"];
 
 function fail(message) {
   console.error(`ensure-legal-routes: ${message}`);
@@ -44,13 +45,18 @@ if (!existsSync(nextDir) || !existsSync(openNextDir) || !existsSync(assetsDir)) 
 const appPaths = readJson(path.join(nextDir, "server/app-paths-manifest.json"));
 const prerender = readJson(path.join(nextDir, "prerender-manifest.json"));
 
-for (const route of LEGAL_ROUTES) {
+for (const route of [...LEGAL_ROUTES, ...DYNAMIC_ROUTES]) {
   if (!appPaths[`/${route}/page`]) {
     fail(`app-paths-manifest.json is missing /${route}/page`);
   }
+}
+for (const route of LEGAL_ROUTES) {
   if (!prerender.routes?.[`/${route}`]) {
     fail(`prerender-manifest.json is missing /${route}`);
   }
+}
+if (prerender.routes?.["/privacy"]) {
+  fail("/privacy must stay dynamic so the agent-portal flag is read at request time");
 }
 
 const cacheBuilds = existsSync(cacheRoot)
@@ -84,6 +90,11 @@ for (const route of LEGAL_ROUTES) {
   }
 }
 
+const privacyAsset = path.join(assetsDir, "privacy.html");
+if (existsSync(privacyAsset)) {
+  unlinkSync(privacyAsset);
+}
+
 mkdirSync(path.dirname(staticAssetsCacheDir), { recursive: true });
 cpSync(cacheRoot, staticAssetsCacheDir, { recursive: true });
 
@@ -94,5 +105,5 @@ for (const route of LEGAL_ROUTES) {
 }
 
 console.log(
-  "ensure-legal-routes: /privacy and /terms are in the Next.js manifests, OpenNext cache, and Worker assets.",
+  "ensure-legal-routes: /terms is in the Next.js manifests, OpenNext cache, and Worker assets. /privacy stays dynamic.",
 );

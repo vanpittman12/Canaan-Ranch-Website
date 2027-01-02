@@ -42,4 +42,12 @@ interface CloudflareEnv {
   GMAIL_REFRESH_TOKEN?: string;
   GMAIL_USER?: string;
   NOTIFY_NEW_ENGAGEMENT_TO?: string;
+  QBO_SETUP_ENABLED?: string;
+  AGENT_PORTAL_ENABLED?: string;
+  QBO_ENVIRONMENT?: string;
+  QBO_CLIENT_ID?: string;
+  QBO_CLIENT_SECRET?: string;
+  QBO_REDIRECT_URI?: string;
+  QBO_TOKEN_ENCRYPTION_KEY?: string;
+  AGENT_DEV_SHOW_LINK?: string;
 }

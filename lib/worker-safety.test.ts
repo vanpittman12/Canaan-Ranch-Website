@@ -48,9 +48,12 @@ describe("Worker-safe public routes", () => {
   });
 
   it("keeps marketing pages static and restores privacy/terms stubs", () => {
-    for (const page of [landing, intake, privacy, terms]) {
+    for (const page of [landing, intake, terms]) {
       expect(page).toContain('export const dynamic = "force-static"');
     }
+    expect(privacy).toContain('export const dynamic = "force-dynamic"');
+    expect(privacy).toContain("agentPortalEnabled()");
+    expect(privacy).toContain("await connection()");
     expect(landing).toContain("<HomePage");
     expect(landing).not.toContain('hero="a"');
     expect(landing).not.toContain('hero="b"');
@@ -88,8 +91,10 @@ describe("Worker-safe public routes", () => {
     expect(openNextConfig).toContain("static-assets-incremental-cache");
     expect(openNextConfig).toContain("incrementalCache: staticAssetsIncrementalCache");
     expect(wrangler).toContain('"html_handling": "auto-trailing-slash"');
-    expect(ensureLegal).toContain('LEGAL_ROUTES = ["privacy", "terms"]');
+    expect(ensureLegal).toContain('LEGAL_ROUTES = ["terms"]');
+    expect(ensureLegal).toContain('DYNAMIC_ROUTES = ["privacy"]');
     expect(ensureLegal).toContain("copyFileSync(htmlSrc, path.join(assetsDir, `${route}.html`))");
+    expect(ensureLegal).toContain("unlinkSync(privacyAsset)");
     expect(nextConfig).toContain('source: "/privacy-policy"');
     expect(nextConfig).toContain('destination: "/privacy"');
     expect(nextConfig).toContain('source: "/intake"');
@@ -97,6 +102,8 @@ describe("Worker-safe public routes", () => {
     expect(nextConfig).not.toContain("s-maxage=31536000");
     expect(nextConfig.match(/source: "\/privacy-policy"/g)).toHaveLength(1);
     expect(redirects).toContain("/privacy-policy /privacy 308");
+    expect(redirects).toContain("/privacy.html /privacy 308");
+    expect(nextConfig).toContain('source: "/privacy.html"');
   });
 
   it("asserts privacy/terms HTML is in the OpenNext Worker assets after cf:build", () => {
@@ -106,10 +113,8 @@ describe("Worker-safe public routes", () => {
     execFileSync(process.execPath, [path.join(root, "scripts/ensure-legal-routes.mjs")], {
       cwd: root,
     });
-    const privacyHtml = read(".open-next/assets/privacy.html");
     const termsHtml = read(".open-next/assets/terms.html");
-    expect(privacyHtml).toContain("<title>Privacy · Canaan Preserve</title>");
-    expect(privacyHtml).toContain("This page is a short summary, not a complete privacy policy.");
+    expect(existsSync(path.join(root, ".open-next/assets/privacy.html"))).toBe(false);
     expect(termsHtml).toContain("<title>Terms · Canaan Preserve</title>");
     expect(termsHtml).toContain("This page is a short summary, not a complete terms of use.");
     expect(existsSync(path.join(root, ".open-next/assets/cdn-cgi/_next_cache"))).toBe(true);
